@@ -471,7 +471,6 @@ class MCPServerProfileForm(ProfileForm):
             "runtime_requirements": "Example: Python 3.12 or Node.js 22",
             "capabilities": "Example: Tools, resources, or prompts",
             "required_permissions": "Example: Read access to the project directory",
-            "tools": "Example: run_simulation | Runs a simulation from an input file",
         }
         for name, placeholder in placeholders.items():
             self.fields[name].widget.attrs["placeholder"] = placeholder
