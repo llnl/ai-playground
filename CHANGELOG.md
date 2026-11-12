@@ -15,6 +15,7 @@
 - Configure deployment hosts and debug mode through the environment
 - Removed edit/delete buttons from list view
 - Updated shared card metadata, validation, permissions, and admin support
+- Updated directory and detail pages to present shared and type-specific metadata
 
 ### Fixed
 - Enforce nonempty maintainer emails and serve collected static assets in production
