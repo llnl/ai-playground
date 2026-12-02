@@ -29,6 +29,28 @@ from .forms import (
 from .models import CardMetrics, Cards, MCPServerProfile
 
 
+def owned_or_contacted_cards(queryset: QuerySet, user: Any) -> QuerySet:
+    """Return cards the user owns or may manage as an ownership contact.
+
+    Nested ownership contacts are stored in JSON and checked in Python because
+    JSON containment support differs between supported databases. A blank email
+    never grants contact access; ownership access remains unaffected.
+
+    Args:
+        queryset: Candidate cards to test without changing its existing filters.
+        user: Authenticated user requesting management access.
+
+    Returns:
+        A queryset limited to matching card primary keys.
+    """
+    allowed_ids = [
+        card.pk
+        for card in queryset
+        if card.owner_id == user.pk or (bool(user.email) and user.email in card.contact_emails)
+    ]
+    return queryset.filter(pk__in=allowed_ids)
+
+
 class CardRegistrationMixin:
     """Coordinate shared, ownership, and type-specific registration forms.
 
@@ -252,8 +274,7 @@ class CardUpdateView(CardRegistrationMixin, LoginRequiredMixin, generic.UpdateVi
         if user.is_staff or user.is_superuser:
             return queryset
 
-        allowed_ids = [card.pk for card in queryset if card.owner_id == user.pk or user.email in card.contact_emails]
-        return queryset.filter(pk__in=allowed_ids)
+        return owned_or_contacted_cards(queryset, user)
 
 
 class CardDeleteView(LoginRequiredMixin, generic.DeleteView):
@@ -281,8 +302,7 @@ class CardDeleteView(LoginRequiredMixin, generic.DeleteView):
         if user.is_staff or user.is_superuser:
             return queryset
 
-        allowed_ids = [card.pk for card in queryset if card.owner_id == user.pk or user.email in card.contact_emails]
-        return queryset.filter(pk__in=allowed_ids)
+        return owned_or_contacted_cards(queryset, user)
 
 
 class CardAllView(LoginRequiredMixin, generic.ListView):
@@ -321,10 +341,7 @@ class CardAllView(LoginRequiredMixin, generic.ListView):
 
         # Specifically for my_cards/ url
         if owner == "me" and not (user.is_staff or user.is_superuser):
-            allowed_ids = [
-                card.pk for card in queryset if card.owner_id == user.pk or user.email in card.contact_emails
-            ]
-            queryset = queryset.filter(pk__in=allowed_ids)
+            queryset = owned_or_contacted_cards(queryset, user)
 
         # These match the model and are a bunch of OR statements
         if query:
