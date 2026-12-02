@@ -27,10 +27,11 @@ class OwnershipContact(TypedDict):
 
 
 def _lines(value: object) -> list[str]:
-    """Normalize a submitted list or delimited string into clean values.
+    """Normalize a submitted list or newline-delimited string into clean values.
 
-    Commas and line breaks are accepted so the server-side fallback remains
-    usable without JavaScript. Whitespace-only values are discarded.
+    Line breaks are the only string delimiter because commas may be meaningful
+    content within supported tasks, examples, institutions, and other values.
+    Whitespace-only values are discarded.
 
     Args:
         value: A list, string, or empty value supplied by a Django form field.
@@ -40,7 +41,7 @@ def _lines(value: object) -> list[str]:
     """
     if isinstance(value, list):
         return [str(item).strip() for item in value if str(item).strip()]
-    return [item.strip() for item in str(value or "").replace(",", "\n").splitlines() if item.strip()]
+    return [item.strip() for item in str(value or "").splitlines() if item.strip()]
 
 
 class StringListField(forms.CharField):

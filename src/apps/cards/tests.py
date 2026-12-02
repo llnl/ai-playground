@@ -121,6 +121,13 @@ class CardFormTests(TestCase):
         self.assertFalse(form.is_valid())
         self.assertIn("supported_tasks", form.errors)
 
+    def test_profile_list_items_preserve_commas(self):
+        """Treat only line breaks, not punctuation, as list separators."""
+        task = "Read inputs, validate them, and capture errors"
+        form = AgentProfileForm(data={"primary_purpose": "Help", "supported_tasks": task})
+        self.assertTrue(form.is_valid())
+        self.assertEqual(form.cleaned_data["supported_tasks"], [task])
+
     def test_mcp_profile_requires_a_connection_path(self):
         """Require either an endpoint URL or installation instructions."""
         form = MCPServerProfileForm(data={})
