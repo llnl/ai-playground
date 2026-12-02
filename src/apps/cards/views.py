@@ -4,6 +4,7 @@ from datetime import timedelta
 from typing import Any
 
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.models import AbstractUser
 from django.db import transaction
 from django.db.models import F, Q, QuerySet, Sum, Value
 from django.db.models.functions import Coalesce
@@ -14,6 +15,14 @@ from django.views import generic
 
 from .forms import PROFILE_FORMS, CardForm, save_card_with_profile
 from .models import CardMetrics, Cards
+
+
+def owned_or_maintained_filter(user: AbstractUser) -> Q:
+    """Match ownership and grant maintainer access only for a nonempty email."""
+    access_filter = Q(owner=user)
+    if user.email:
+        access_filter |= Q(maintainers__contains=[{"email": user.email}])
+    return access_filter
 
 
 class CardCreateView(LoginRequiredMixin, generic.CreateView):
