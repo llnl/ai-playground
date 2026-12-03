@@ -25,7 +25,8 @@
             {% if card.documentation_url %}<a class="button-link" href="{{ card.documentation_url }}" target="_blank"
                 rel="noopener">Open documentation <span aria-hidden="true">↗</span></a>{% endif %}
             {% if user == card.owner or user.is_staff or user.is_superuser or user.email in card.contact_emails %}
-            <a class="button-link button-link--secondary" href="{% url 'cards:card_update' card.pk %}">Update resource</a>
+            <a class="button-link button-link--secondary" href="{% url 'cards:card_update' card.pk %}">Update
+                resource</a>
             <button class="button-link button-link--danger" type="button"
                 onclick="document.getElementById('delete-card-{{ card.pk }}').showModal()">Delete resource</button>
             {% endif %}
