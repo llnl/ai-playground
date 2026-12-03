@@ -5,8 +5,8 @@ from django.template.loader import render_to_string
 from django.test import TestCase
 from django.urls import reverse
 
+from .authorization import can_manage_card, manageable_cards
 from .models import AgentProfile, Cards
-from .views import owned_or_contacted_cards
 
 
 def ownership(email: str) -> list[dict]:
@@ -53,11 +53,20 @@ class CardPermissionsTests(TestCase):
             ownership_contacts=ownership("owner@example.org"),
         )
         AgentProfile.objects.create(card=owned, primary_purpose="Test ownership access")
-        self.assertEqual(list(owned_or_contacted_cards(Cards.objects.all(), self.user)), [owned])
+        self.assertEqual(list(manageable_cards(Cards.objects.all(), self.user)), [owned])
 
     def test_nonempty_contact_matches_listed_card(self) -> None:
         """Grant management access to a listed ownership contact."""
-        self.assertEqual(list(owned_or_contacted_cards(Cards.objects.all(), self.contact)), [self.card])
+        self.assertEqual(list(manageable_cards(Cards.objects.all(), self.contact)), [self.card])
+
+    def test_shared_policy_covers_every_management_role(self) -> None:
+        """Grant management through owner, contact, staff, and superuser roles."""
+        staff = get_user_model().objects.create_user(username="staff", is_staff=True)
+        superuser = get_user_model().objects.create_user(username="superuser", is_superuser=True)
+        for user in (self.owner, self.contact, staff, superuser):
+            with self.subTest(user=user.username):
+                self.assertTrue(can_manage_card(user, self.card))
+        self.assertFalse(can_manage_card(self.user, self.card))
 
     def test_blank_email_cannot_update_or_delete_another_users_card(self) -> None:
         """Reject update and deletion routes for an unrelated blank-email user."""
@@ -68,11 +77,21 @@ class CardPermissionsTests(TestCase):
 
     def test_detail_controls_follow_management_permissions(self) -> None:
         """Keep detail-page controls consistent with server authorization."""
-        content = render_to_string("cards/detail.html", {"user": self.user, "card": self.card})
+        content = render_to_string(
+            "cards/detail.html",
+            {"user": self.user, "card": self.card, "can_manage_card": can_manage_card(self.user, self.card)},
+        )
         self.assertNotIn("Update resource", content)
         for permitted_user in (self.owner, self.contact):
             with self.subTest(user=permitted_user.username):
-                content = render_to_string("cards/detail.html", {"user": permitted_user, "card": self.card})
+                content = render_to_string(
+                    "cards/detail.html",
+                    {
+                        "user": permitted_user,
+                        "card": self.card,
+                        "can_manage_card": can_manage_card(permitted_user, self.card),
+                    },
+                )
                 self.assertIn("Update resource", content)
                 self.assertIn("Delete resource", content)
 

@@ -728,6 +728,51 @@ class CardAPITests(APITestCase):
         response = self.client.patch(f"/api/v1/cards/{self.card.pk}/", {"name": "Changed"}, format="json")
         self.assertEqual(response.status_code, 403)
 
+    def test_owner_can_delete_card(self) -> None:
+        """Allow the card owner to delete through the API."""
+        self.client.force_authenticate(self.user)
+        response = self.client.delete(f"/api/v1/cards/{self.card.pk}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Cards.objects.filter(pk=self.card.pk).exists())
+
+    def test_ownership_contact_can_delete_card(self) -> None:
+        """Allow a listed ownership contact to delete through the API."""
+        contact = get_user_model().objects.create_user(
+            username="delete-contact", email="team@example.org", password="password"
+        )
+        self.client.force_authenticate(contact)
+        response = self.client.delete(f"/api/v1/cards/{self.card.pk}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Cards.objects.filter(pk=self.card.pk).exists())
+
+    def test_staff_and_superuser_can_delete_card(self) -> None:
+        """Allow administrative users to delete without ownership or contact access."""
+        users = get_user_model().objects
+        for index, flags in enumerate(({"is_staff": True}, {"is_superuser": True})):
+            with self.subTest(flags=flags):
+                user = users.create_user(username=f"administrator-{index}", password="password", **flags)
+                data = card_data(Cards.ResourceType.SKILL)
+                data["name"] = f"Administrative deletion {index}"
+                card = Cards.objects.create(owner=self.user, **data)
+                SkillProfile.objects.create(card=card, purpose="Test administrative deletion")
+                self.client.force_authenticate(user)
+                response = self.client.delete(f"/api/v1/cards/{card.pk}/")
+                self.assertEqual(response.status_code, 204)
+                self.assertFalse(Cards.objects.filter(pk=card.pk).exists())
+
+    def test_unrelated_user_cannot_delete_card(self) -> None:
+        """Reject API deletion by an unrelated authenticated user."""
+        self.client.force_authenticate(self.other_user)
+        response = self.client.delete(f"/api/v1/cards/{self.card.pk}/")
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Cards.objects.filter(pk=self.card.pk).exists())
+
+    def test_unauthenticated_user_cannot_delete_card(self) -> None:
+        """Reject unauthenticated API deletion requests."""
+        response = self.client.delete(f"/api/v1/cards/{self.card.pk}/")
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Cards.objects.filter(pk=self.card.pk).exists())
+
     def test_resource_type_endpoint(self) -> None:
         """Return cards matching the agent resource-type route."""
         self.client.force_authenticate(self.user)
