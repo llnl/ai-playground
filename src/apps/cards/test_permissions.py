@@ -77,12 +77,20 @@ class CardPermissionsTests(TestCase):
 
     def test_detail_controls_follow_management_permissions(self) -> None:
         """Keep detail-page controls consistent with server authorization."""
-        content = " ".join(render_to_string("cards/detail.html", {"user": self.user, "card": self.card}).split())
+        content = render_to_string(
+            "cards/detail.html",
+            {"user": self.user, "card": self.card, "can_manage_card": can_manage_card(self.user, self.card)},
+        )
         self.assertNotIn("Update resource", content)
         for permitted_user in (self.owner, self.contact):
             with self.subTest(user=permitted_user.username):
-                content = " ".join(
-                    render_to_string("cards/detail.html", {"user": permitted_user, "card": self.card}).split()
+                content = render_to_string(
+                    "cards/detail.html",
+                    {
+                        "user": permitted_user,
+                        "card": self.card,
+                        "can_manage_card": can_manage_card(permitted_user, self.card),
+                    },
                 )
                 self.assertIn("Update resource", content)
                 self.assertIn("Delete resource", content)
