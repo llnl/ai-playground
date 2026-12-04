@@ -6,10 +6,11 @@ as the HTML form workflow and saves shared and nested records atomically.
 """
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import transaction
 from rest_framework import serializers
 
 from .models import AgentProfile, Cards, MCPServerProfile, SkillProfile
+from .profiles import get_profile_relation, iter_profile_relations
+from .services import create_card_with_profile, update_card_with_profile
 
 
 class ValidatedModelSerializer(serializers.ModelSerializer):
@@ -102,13 +103,6 @@ class SkillProfileSerializer(ValidatedModelSerializer):
         exclude = ["id", "card"]
 
 
-PROFILE_FIELDS = {
-    Cards.ResourceType.MCP_SERVER: "mcp_server_profile",
-    Cards.ResourceType.AGENT: "agent_profile",
-    Cards.ResourceType.SKILL: "skill_profile",
-}
-
-
 class CardSerializer(serializers.ModelSerializer):
     """Serialize shared card metadata with exactly one matching nested profile.
 
@@ -179,10 +173,12 @@ class CardSerializer(serializers.ModelSerializer):
         """
         attrs = super().validate(attrs)
         resource_type = attrs.get("resource_type", getattr(self.instance, "resource_type", None))
-        supplied = {
-            field: attrs[field] for field in PROFILE_FIELDS.values() if field in attrs and attrs[field] is not None
-        }
-        matching_field = PROFILE_FIELDS.get(resource_type)
+        profile_fields = tuple(iter_profile_relations())
+        supplied = {field: attrs[field] for field in profile_fields if field in attrs and attrs[field] is not None}
+        try:
+            matching_field = get_profile_relation(resource_type)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(error.message_dict) from error
 
         unrelated = [field for field in supplied if field != matching_field]
         if unrelated:
@@ -200,7 +196,7 @@ class CardSerializer(serializers.ModelSerializer):
             for field in Cards._meta.fields
             if self.instance is not None and field.name not in {"id", "owner"}
         }
-        card_values.update({key: value for key, value in attrs.items() if key not in PROFILE_FIELDS.values()})
+        card_values.update({key: value for key, value in attrs.items() if key not in profile_fields})
         candidate = Cards(**card_values)
         if self.instance is not None:
             candidate.owner = self.instance.owner
@@ -210,7 +206,6 @@ class CardSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(error.message_dict) from error
         return attrs
 
-    @transaction.atomic
     def create(self, validated_data: dict) -> Cards:
         """Create a card and its matching profile in one transaction.
 
@@ -226,14 +221,22 @@ class CardSerializer(serializers.ModelSerializer):
             DjangoValidationError: If final model validation fails. The atomic
                 transaction prevents a partial card or profile from remaining.
         """
-        profile_data = self._pop_profiles(validated_data)
-        card = Cards(**validated_data)
-        card.full_clean()
-        card.save()
-        self._save_profile(card, profile_data)
-        return card
+        profiles = self._pop_profiles(validated_data)
+        resource_type = validated_data["resource_type"]
+        relation = get_profile_relation(resource_type)
+        owner = validated_data.pop("owner", None)
+        try:
+            return create_card_with_profile(
+                card_data=validated_data,
+                profile_data=profiles[relation],
+                profile_resource_type=resource_type,
+                owner=owner,
+            )
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(
+                error.message_dict if hasattr(error, "message_dict") else error.messages
+            ) from error
 
-    @transaction.atomic
     def update(self, instance: Cards, validated_data: dict) -> Cards:
         """Update shared metadata and update or replace its matching profile.
 
@@ -254,21 +257,21 @@ class CardSerializer(serializers.ModelSerializer):
             DjangoValidationError: If final card or profile model validation
                 fails. The atomic transaction rolls back every related change.
         """
-        profile_data = self._pop_profiles(validated_data)
-        previous_type = instance.resource_type
-        for field, value in validated_data.items():
-            setattr(instance, field, value)
-        instance.full_clean()
-        instance.save()
-
-        if instance.resource_type != previous_type:
-            for relation in PROFILE_FIELDS.values():
-                profile = getattr(instance, relation, None)
-                if profile is not None:
-                    profile.delete()
-        if profile_data:
-            self._save_profile(instance, profile_data)
-        return instance
+        profiles = self._pop_profiles(validated_data)
+        resource_type = validated_data.get("resource_type", instance.resource_type)
+        relation = get_profile_relation(resource_type)
+        profile_data = profiles.get(relation)
+        try:
+            return update_card_with_profile(
+                card=instance,
+                card_data=validated_data,
+                profile_data=profile_data,
+                profile_resource_type=resource_type if profile_data is not None else None,
+            )
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(
+                error.message_dict if hasattr(error, "message_dict") else error.messages
+            ) from error
 
     @staticmethod
     def _pop_profiles(validated_data: dict) -> dict:
@@ -283,40 +286,10 @@ class CardSerializer(serializers.ModelSerializer):
             validated nested values. Those keys are removed from
             ``validated_data`` so it can initialize or update ``Cards``.
         """
-        return {
-            field: validated_data.pop(field)
-            for field in PROFILE_FIELDS.values()
-            if field in validated_data and validated_data[field] is not None
-        }
-
-    @staticmethod
-    def _save_profile(card: Cards, profile_data: dict) -> None:
-        """Create or update the profile selected by the card's resource type.
-
-        Args:
-            card: Saved parent card whose ``resource_type`` selects the profile
-                relation and model.
-            profile_data: Mapping returned by :meth:`_pop_profiles`, containing
-                validated values for the matching relation.
-
-        Raises:
-            KeyError: If matching nested profile data is absent. Serializer
-                validation prevents this during creation and type changes.
-            DjangoValidationError: If the completed profile violates model
-                validation, including card/profile type consistency.
-        """
-        relation = PROFILE_FIELDS[card.resource_type]
-        values = profile_data[relation]
-        profile = getattr(card, relation, None)
-        if profile is None:
-            model = {
-                "mcp_server_profile": MCPServerProfile,
-                "agent_profile": AgentProfile,
-                "skill_profile": SkillProfile,
-            }[relation]
-            profile = model(card=card, **values)
-        else:
-            for field, value in values.items():
-                setattr(profile, field, value)
-        profile.full_clean()
-        profile.save()
+        profiles = {}
+        for field in iter_profile_relations():
+            if field in validated_data:
+                value = validated_data.pop(field)
+                if value is not None:
+                    profiles[field] = value
+        return profiles

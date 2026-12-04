@@ -14,6 +14,7 @@ from django.urls import reverse_lazy
 from django.utils import timezone
 from django.views import generic
 
+from .authorization import can_manage_card, manageable_cards
 from .forms import (
     PROFILE_FORMS,
     CardForm,
@@ -27,28 +28,6 @@ from .forms import (
     tools_initial,
 )
 from .models import CardMetrics, Cards, MCPServerProfile
-
-
-def owned_or_contacted_cards(queryset: QuerySet, user: Any) -> QuerySet:
-    """Return cards the user owns or may manage as an ownership contact.
-
-    Nested ownership contacts are stored in JSON and checked in Python because
-    JSON containment support differs between supported databases. A blank email
-    never grants contact access; ownership access remains unaffected.
-
-    Args:
-        queryset: Candidate cards to test without changing its existing filters.
-        user: Authenticated user requesting management access.
-
-    Returns:
-        A queryset limited to matching card primary keys.
-    """
-    allowed_ids = [
-        card.pk
-        for card in queryset
-        if card.owner_id == user.pk or (bool(user.email) and user.email in card.contact_emails)
-    ]
-    return queryset.filter(pk__in=allowed_ids)
 
 
 class CardRegistrationMixin:
@@ -208,6 +187,51 @@ class CardRegistrationMixin:
             )
         )
 
+        Returns:
+            A POST-bound tool formset during submission. On GET, existing MCP
+            tools become initial name-and-description rows; new cards receive
+            one empty row from the formset's ``extra`` setting.
+        """
+        if self.request.method == "POST":
+            return ToolFormSet(self.request.POST, prefix="tools")
+        current_profile = self.object.get_profile() if self.object is not None else None
+        initial = tools_initial(current_profile.tools) if isinstance(current_profile, MCPServerProfile) else []
+        return ToolFormSet(initial=initial, prefix="tools")
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        """Add profile forms and ownership controls to the template context.
+
+        Args:
+            **kwargs: Context values supplied by Django or :meth:`post`.
+
+        Returns:
+            Template context containing the shared form and all profile forms.
+        """
+        context = super().get_context_data(**kwargs)
+        if "profile_forms" not in context:
+            profile_forms, _ = self.get_profile_forms()
+            context["profile_forms"] = profile_forms
+        context.setdefault("ownership_formset", self.get_ownership_formset())
+        context.setdefault("tool_formset", self.get_tool_formset())
+        return context
+
+    def get_registration_form(self, ownership_formset: BaseFormSet) -> CardForm:
+        """Build the shared card form with validated ownership JSON injected.
+
+        Args:
+            ownership_formset: Bound owner controls for the current request.
+
+        Returns:
+            A bound shared metadata form. Ownership JSON is injected only when
+            the formset is valid, allowing ownership errors to remain attached
+            to their individual controls.
+        """
+        data = self.request.POST.copy()
+        if ownership_formset.is_valid():
+            data["ownership_contacts"] = json.dumps(ownership_contacts_from_formset(ownership_formset))
+        form_kwargs = self.get_form_kwargs()
+        form_kwargs["data"] = data
+        return self.get_form_class()(**form_kwargs)
 
 class CardCreateView(CardRegistrationMixin, LoginRequiredMixin, generic.CreateView):
     """Create a card, its ownership metadata, and one matching profile."""
@@ -223,6 +247,20 @@ class CardDetailView(LoginRequiredMixin, generic.DetailView):
     model = Cards
     template_name = "cards/detail.html"
     context_object_name = "card"
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        """Expose the shared management policy to detail-page controls.
+
+        Args:
+            **kwargs: Context values supplied by Django's detail view.
+
+        Returns:
+            Template context including whether the current user may manage the
+            displayed card.
+        """
+        context = super().get_context_data(**kwargs)
+        context["can_manage_card"] = can_manage_card(self.request.user, self.object)
+        return context
 
     # get is special built in function when page loads
     def get(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
@@ -271,10 +309,7 @@ class CardUpdateView(CardRegistrationMixin, LoginRequiredMixin, generic.UpdateVi
         user = self.request.user
         queryset = Cards.objects.all()
 
-        if user.is_staff or user.is_superuser:
-            return queryset
-
-        return owned_or_contacted_cards(queryset, user)
+        return manageable_cards(queryset, user)
 
 
 class CardDeleteView(LoginRequiredMixin, generic.DeleteView):
@@ -299,10 +334,7 @@ class CardDeleteView(LoginRequiredMixin, generic.DeleteView):
         user = self.request.user
         queryset = Cards.objects.all()
 
-        if user.is_staff or user.is_superuser:
-            return queryset
-
-        return owned_or_contacted_cards(queryset, user)
+        return manageable_cards(queryset, user)
 
 
 class CardAllView(LoginRequiredMixin, generic.ListView):
@@ -341,8 +373,8 @@ class CardAllView(LoginRequiredMixin, generic.ListView):
         queryset = Cards.objects.all()
 
         # Specifically for my_cards/ url
-        if owner == "me" and not (user.is_staff or user.is_superuser):
-            queryset = owned_or_contacted_cards(queryset, user)
+        if owner == "me":
+            queryset = manageable_cards(queryset, user)
 
         # These match the model and are a bunch of OR statements
         if query:

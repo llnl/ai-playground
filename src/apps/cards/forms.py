@@ -10,11 +10,11 @@ from typing import Any, TypedDict
 from django import forms
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import transaction
 from django.forms import formset_factory
 from django.forms.formsets import BaseFormSet
 
 from .models import AgentProfile, Cards, MCPServerProfile, SkillProfile
+from .services import create_card_with_profile, update_card_with_profile
 
 
 class OwnershipContact(TypedDict):
@@ -451,6 +451,34 @@ class MCPServerProfileForm(ProfileForm):
         self.fields["installation_instructions"].label = "Installation instructions"
         self.fields["installation_instructions"].help_text = "Required when an endpoint URL is not provided."
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Add MCP examples and explain its conditional connection fields.
+
+        Neither connection field is independently required: an MCP server must
+        provide an endpoint URL, installation instructions, or both. Model
+        validation enforces that rule after the form has parsed both values.
+        """
+        super().__init__(*args, **kwargs)
+        placeholders = {
+            "endpoint_url": "Example: https://mcp.example.org/server",
+            "installation_instructions": (
+                "Example: Run uvx example-mcp-server, then add it to your MCP client configuration."
+            ),
+            "protocol_version": "Example: 2025-06-18",
+            "transport": "Example: stdio or streamable HTTP",
+            "deployment_mode": "Example: Local, remote, or containerized",
+            "authentication_method": "Example: OAuth 2.0, API key, or none",
+            "runtime_requirements": "Example: Python 3.12 or Node.js 22",
+            "capabilities": "Example: Tools, resources, or prompts",
+            "required_permissions": "Example: Read access to the project directory",
+        }
+        for name, placeholder in placeholders.items():
+            self.fields[name].widget.attrs["placeholder"] = placeholder
+        self.fields["endpoint_url"].label = "Endpoint URL"
+        self.fields["endpoint_url"].help_text = "Required when installation instructions are not provided."
+        self.fields["installation_instructions"].label = "Installation instructions"
+        self.fields["installation_instructions"].help_text = "Required when an endpoint URL is not provided."
+
 
 class AgentProfileForm(ProfileForm):
     """Collect agent metadata while assigning ``card`` server-side.
@@ -571,7 +599,6 @@ PROFILE_FORMS = {
 }
 
 
-@transaction.atomic
 def save_card_with_profile(card_form: CardForm, profile_form: ProfileForm, owner: Any | None = None) -> Cards:
     """Save shared metadata and exactly one matching profile atomically.
 
@@ -599,24 +626,26 @@ def save_card_with_profile(card_form: CardForm, profile_form: ProfileForm, owner
     if not card_form.is_valid() or not profile_form.is_valid():
         raise ValueError("Both forms must be valid before saving.")
 
-    resource_type = card_form.cleaned_data["resource_type"]
-    if profile_form.expected_resource_type != resource_type:
-        raise ValidationError("Profile type must match the card resource type.")
+    # Let ModelForm apply file-field clear/upload semantics before translating
+    # the validated instance into interface-neutral service values.
+    prepared_card = card_form.save(commit=False)
+    card_data = {field: getattr(prepared_card, field) for field in card_form._meta.fields}
+    profile_data = dict(profile_form.cleaned_data)
+    # MCP tools are managed by a separate formset and attached to the form's
+    # model instance by the view before this adapter is called.
+    if isinstance(profile_form.instance, MCPServerProfile):
+        profile_data["tools"] = profile_form.instance.tools
 
-    card = card_form.save(commit=False)
-    if owner is not None:
-        card.owner = owner
-    card.full_clean()
-    card.save()
-
-    # Updates may change type, so remove every non-matching profile.
-    for relation in ("mcp_server_profile", "agent_profile", "skill_profile"):
-        existing_profile = getattr(card, relation, None)
-        if existing_profile and existing_profile.expected_resource_type != resource_type:
-            existing_profile.delete()
-
-    profile = profile_form.save(commit=False)
-    profile.card = card
-    profile.full_clean()
-    profile.save()
-    return card
+    if card_form.instance.pk:
+        return update_card_with_profile(
+            card=card_form.instance,
+            card_data=card_data,
+            profile_data=profile_data,
+            profile_resource_type=profile_form.expected_resource_type,
+        )
+    return create_card_with_profile(
+        card_data=card_data,
+        profile_data=profile_data,
+        profile_resource_type=profile_form.expected_resource_type,
+        owner=owner,
+    )
