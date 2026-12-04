@@ -187,6 +187,51 @@ class CardRegistrationMixin:
             )
         )
 
+        Returns:
+            A POST-bound tool formset during submission. On GET, existing MCP
+            tools become initial name-and-description rows; new cards receive
+            one empty row from the formset's ``extra`` setting.
+        """
+        if self.request.method == "POST":
+            return ToolFormSet(self.request.POST, prefix="tools")
+        current_profile = self.object.get_profile() if self.object is not None else None
+        initial = tools_initial(current_profile.tools) if isinstance(current_profile, MCPServerProfile) else []
+        return ToolFormSet(initial=initial, prefix="tools")
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        """Add profile forms and ownership controls to the template context.
+
+        Args:
+            **kwargs: Context values supplied by Django or :meth:`post`.
+
+        Returns:
+            Template context containing the shared form and all profile forms.
+        """
+        context = super().get_context_data(**kwargs)
+        if "profile_forms" not in context:
+            profile_forms, _ = self.get_profile_forms()
+            context["profile_forms"] = profile_forms
+        context.setdefault("ownership_formset", self.get_ownership_formset())
+        context.setdefault("tool_formset", self.get_tool_formset())
+        return context
+
+    def get_registration_form(self, ownership_formset: BaseFormSet) -> CardForm:
+        """Build the shared card form with validated ownership JSON injected.
+
+        Args:
+            ownership_formset: Bound owner controls for the current request.
+
+        Returns:
+            A bound shared metadata form. Ownership JSON is injected only when
+            the formset is valid, allowing ownership errors to remain attached
+            to their individual controls.
+        """
+        data = self.request.POST.copy()
+        if ownership_formset.is_valid():
+            data["ownership_contacts"] = json.dumps(ownership_contacts_from_formset(ownership_formset))
+        form_kwargs = self.get_form_kwargs()
+        form_kwargs["data"] = data
+        return self.get_form_class()(**form_kwargs)
 
 class CardCreateView(CardRegistrationMixin, LoginRequiredMixin, generic.CreateView):
     """Create a card, its ownership metadata, and one matching profile."""
