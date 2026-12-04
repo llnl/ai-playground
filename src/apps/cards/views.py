@@ -1,43 +1,220 @@
 """Cards app views. It houses the card create, detail, update, delete, and search table views."""
 
+import json
 from datetime import timedelta
 from typing import Any
 
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.contrib.auth.models import AbstractUser
 from django.db import transaction
 from django.db.models import F, Q, QuerySet, Sum, Value
 from django.db.models.functions import Coalesce
-from django.forms import ModelForm
+from django.forms.formsets import BaseFormSet
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse_lazy
 from django.utils import timezone
 from django.views import generic
 
-from .forms import CardForm
-from .models import CardMetrics, Cards
+from .forms import (
+    PROFILE_FORMS,
+    CardForm,
+    OwnershipFormSet,
+    ProfileForm,
+    ToolFormSet,
+    ownership_contacts_from_formset,
+    ownership_initial,
+    save_card_with_profile,
+    tools_from_formset,
+    tools_initial,
+)
+from .models import CardMetrics, Cards, MCPServerProfile
 
 
-def owned_or_maintained_filter(user: AbstractUser) -> Q:
-    """Match ownership and grant maintainer access only for a nonempty email."""
-    access_filter = Q(owner=user)
-    if user.email:
-        access_filter |= Q(maintainers__contains=[{"email": user.email}])
-    return access_filter
+def owned_or_contacted_cards(queryset: QuerySet, user: Any) -> QuerySet:
+    """Return cards the user owns or may manage as an ownership contact.
+
+    Nested ownership contacts are stored in JSON and checked in Python because
+    JSON containment support differs between supported databases. A blank email
+    never grants contact access; ownership access remains unaffected.
+
+    Args:
+        queryset: Candidate cards to test without changing its existing filters.
+        user: Authenticated user requesting management access.
+
+    Returns:
+        A queryset limited to matching card primary keys.
+    """
+    allowed_ids = [
+        card.pk
+        for card in queryset
+        if card.owner_id == user.pk or (bool(user.email) and user.email in card.contact_emails)
+    ]
+    return queryset.filter(pk__in=allowed_ids)
 
 
-class CardCreateView(LoginRequiredMixin, generic.CreateView):
-    """Create a new card and assign it to the authenticated user."""
+class CardRegistrationMixin:
+    """Coordinate shared, ownership, and type-specific registration forms.
+
+    Create and update pages render all profile forms so JavaScript can switch
+    resource types immediately. Only the selected profile is validated and
+    persisted. Ownership rows are converted to the nested JSON value expected
+    by :class:`Cards` before the shared form is validated.
+
+    Attributes:
+        profile_prefixes: Stable form prefixes used to prevent similarly named
+            fields from different resource profiles colliding in one request.
+        object: Existing card during updates, or ``None`` during creation.
+    """
+
+    object: Cards | None
+    profile_prefixes = {
+        Cards.ResourceType.MCP_SERVER: "mcp",
+        Cards.ResourceType.AGENT: "agent",
+        Cards.ResourceType.SKILL: "skill",
+    }
+
+    def get_ownership_formset(self) -> BaseFormSet:
+        """Build ownership controls from submitted or persisted metadata.
+
+        Returns:
+            A POST-bound formset during submission. On GET, update views receive
+            rows converted from stored ownership JSON, while create views start
+            with one team owner so the form works without JavaScript.
+        """
+        if self.request.method == "POST":
+            return OwnershipFormSet(self.request.POST, prefix="owners")
+        initial = (
+            ownership_initial(self.object.ownership_contacts) if self.object is not None else [{"owner_type": "team"}]
+        )
+        return OwnershipFormSet(initial=initial, prefix="owners")
+
+    def get_profile_forms(self) -> tuple[dict[str, ProfileForm], str]:
+        """Build all profile forms and identify the selected resource type.
+
+        All three forms are rendered so browser JavaScript can switch sections
+        without another request. On POST they are all bound, but the view only
+        validates and saves the form matching ``resource_type``. During updates,
+        the existing profile is attached only to its corresponding form.
+
+        Returns:
+            A mapping from resource type to prefixed profile form, followed by
+            the submitted, stored, or default MCP server resource type.
+        """
+        default_type = self.object.resource_type if self.object is not None else Cards.ResourceType.MCP_SERVER
+        selected = self.request.POST.get("resource_type", default_type)
+        current_profile = self.object.get_profile() if self.object is not None else None
+        profile_forms: dict[str, ProfileForm] = {}
+        for resource_type, form_class in PROFILE_FORMS.items():
+            instance = (
+                current_profile
+                if current_profile is not None and current_profile.expected_resource_type == resource_type
+                else None
+            )
+            profile_forms[resource_type] = form_class(
+                self.request.POST if self.request.method == "POST" else None,
+                instance=instance,
+                prefix=self.profile_prefixes[resource_type],
+            )
+        return profile_forms, selected
+
+    def get_tool_formset(self) -> BaseFormSet:
+        """Build structured MCP tool rows for creation or editing.
+
+        Returns:
+            A POST-bound tool formset during submission. On GET, existing MCP
+            tools become initial name-and-description rows; new cards receive
+            one empty row from the formset's ``extra`` setting.
+        """
+        if self.request.method == "POST":
+            return ToolFormSet(self.request.POST, prefix="tools")
+        current_profile = self.object.get_profile() if self.object is not None else None
+        initial = tools_initial(current_profile.tools) if isinstance(current_profile, MCPServerProfile) else []
+        return ToolFormSet(initial=initial, prefix="tools")
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        """Add profile forms and ownership controls to the template context.
+
+        Args:
+            **kwargs: Context values supplied by Django or :meth:`post`.
+
+        Returns:
+            Template context containing the shared form and all profile forms.
+        """
+        context = super().get_context_data(**kwargs)
+        if "profile_forms" not in context:
+            profile_forms, _ = self.get_profile_forms()
+            context["profile_forms"] = profile_forms
+        context.setdefault("ownership_formset", self.get_ownership_formset())
+        context.setdefault("tool_formset", self.get_tool_formset())
+        return context
+
+    def get_registration_form(self, ownership_formset: BaseFormSet) -> CardForm:
+        """Build the shared card form with validated ownership JSON injected.
+
+        Args:
+            ownership_formset: Bound owner controls for the current request.
+
+        Returns:
+            A bound shared metadata form. Ownership JSON is injected only when
+            the formset is valid, allowing ownership errors to remain attached
+            to their individual controls.
+        """
+        data = self.request.POST.copy()
+        if ownership_formset.is_valid():
+            data["ownership_contacts"] = json.dumps(ownership_contacts_from_formset(ownership_formset))
+        form_kwargs = self.get_form_kwargs()
+        form_kwargs["data"] = data
+        return self.get_form_class()(**form_kwargs)
+
+    def get_registration_owner(self) -> Any | None:
+        """Return the authenticated owner for creation but not updates.
+
+        Returns:
+            The requesting user when creating a card. ``None`` during updates
+            preserves the card's existing authorization owner.
+        """
+        return self.request.user if self.object is None else None
+
+    def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        """Validate the coordinated forms and atomically persist the resource.
+
+        Args:
+            request: Authenticated request containing shared and profile fields.
+            *args: Positional arguments supplied by Django's URL dispatcher.
+            **kwargs: Keyword arguments supplied by Django's URL dispatcher.
+
+        Returns:
+            A detail-page redirect on success, or the current registration page
+            with shared, ownership, and selected-profile errors on failure.
+        """
+        self.object = self.get_object() if isinstance(self, generic.UpdateView) else None
+        ownership_formset = self.get_ownership_formset()
+        ownership_valid = ownership_formset.is_valid()
+        form = self.get_registration_form(ownership_formset)
+        profile_forms, selected = self.get_profile_forms()
+        profile_form = profile_forms.get(selected, profile_forms[Cards.ResourceType.MCP_SERVER])
+        tool_formset = self.get_tool_formset()
+        tools_valid = selected != Cards.ResourceType.MCP_SERVER or tool_formset.is_valid()
+        if tools_valid and selected == Cards.ResourceType.MCP_SERVER:
+            profile_form.instance.tools = tools_from_formset(tool_formset)
+        if ownership_valid and tools_valid and form.is_valid() and profile_form.is_valid():
+            self.object = save_card_with_profile(form, profile_form, owner=self.get_registration_owner())
+            return generic.edit.FormMixin.form_valid(self, form)
+        return self.render_to_response(
+            self.get_context_data(
+                form=form,
+                profile_forms=profile_forms,
+                ownership_formset=ownership_formset,
+                tool_formset=tool_formset,
+            )
+        )
+
+
+class CardCreateView(CardRegistrationMixin, LoginRequiredMixin, generic.CreateView):
+    """Create a card, its ownership metadata, and one matching profile."""
 
     model = Cards
     form_class = CardForm
     template_name = "cards/create.html"
-
-    # Make sure user gets passed into form
-    def form_valid(self, form: ModelForm) -> HttpResponse:
-        """Assign the current user as owner before saving the card."""
-        form.instance.owner = self.request.user
-        return super().form_valid(form)
 
 
 class CardDetailView(LoginRequiredMixin, generic.DetailView):
@@ -67,21 +244,29 @@ class CardDetailView(LoginRequiredMixin, generic.DetailView):
         return response
 
 
-class CardUpdateView(LoginRequiredMixin, generic.UpdateView):
-    """Allow users to update only cards they own."""
+class CardUpdateView(CardRegistrationMixin, LoginRequiredMixin, generic.UpdateView):
+    """Update cards accessible to their submitter, contacts, or staff.
+
+    Shared and profile forms are validated together. Changing ``resource_type``
+    replaces the old profile within the same transaction rather than retaining
+    incompatible metadata.
+    """
 
     model = Cards
     form_class = CardForm
     template_name = "cards/update.html"
     context_object_name = "card"
 
-    # get queryset is a special method that returns only a subset of the table
-    # combined with DeleteView it only give access to certain urls
     def get_queryset(self) -> QuerySet:
-        """Return cards that the current user owns or maintains.
+        """Limit updates to cards the current user is authorized to modify.
+
+        Staff and superusers receive the full queryset. Other users receive
+        cards they submitted or cards listing their email in any ownership
+        contact. Contact matching is performed in Python because ownership is
+        currently stored as nested JSON.
 
         Returns:
-            QuerySet: Cards belonging to the authenticated user.
+            Cards available to the authenticated user for update.
         """
         user = self.request.user
         queryset = Cards.objects.all()
@@ -89,13 +274,11 @@ class CardUpdateView(LoginRequiredMixin, generic.UpdateView):
         if user.is_staff or user.is_superuser:
             return queryset
 
-        queryset = queryset.filter(owned_or_maintained_filter(user))
-
-        return queryset
+        return owned_or_contacted_cards(queryset, user)
 
 
 class CardDeleteView(LoginRequiredMixin, generic.DeleteView):
-    """Allow users to delete only cards they own."""
+    """Delete cards accessible to their submitter, contacts, or staff."""
 
     model = Cards
     template_name = "cards/delete.html"
@@ -105,10 +288,13 @@ class CardDeleteView(LoginRequiredMixin, generic.DeleteView):
     # get queryset is a special method that returns only a subset of the table
     # combined with DeleteView it only give access to certain urls
     def get_queryset(self) -> QuerySet:
-        """Return cards that the current user owns or maintains.
+        """Limit deletion to cards the current user is authorized to modify.
+
+        Staff and superusers can delete any card. Other users can delete cards
+        they submitted or cards listing their email as an ownership contact.
 
         Returns:
-            QuerySet: Cards belonging to the authenticated user.
+            Cards available to the authenticated user for deletion.
         """
         user = self.request.user
         queryset = Cards.objects.all()
@@ -116,13 +302,11 @@ class CardDeleteView(LoginRequiredMixin, generic.DeleteView):
         if user.is_staff or user.is_superuser:
             return queryset
 
-        queryset = queryset.filter(owned_or_maintained_filter(user))
-
-        return queryset
+        return owned_or_contacted_cards(queryset, user)
 
 
 class CardAllView(LoginRequiredMixin, generic.ListView):
-    """Display, search, and filter all cards."""
+    """Display the searchable directory and record impressions for its results."""
 
     model = Cards
     template_name = "cards/all.html"
@@ -130,10 +314,14 @@ class CardAllView(LoginRequiredMixin, generic.ListView):
 
     # Query based on "cards/all.html" <form method="get"> values
     def get_queryset(self) -> QuerySet:
-        """Return cards filtered by search text and selected categories.
+        """Apply ownership, text, resource-type, and trending filters.
+
+        General search covers submitter identity and shared display metadata.
+        Trending results aggregate the previous 30 days of metrics and rank
+        clicks more heavily than impressions.
 
         Returns:
-            QuerySet: Matching cards ordered by name.
+            Matching cards, including metric annotations for trending results.
         """
         # Logged in user
         user = self.request.user
@@ -143,7 +331,8 @@ class CardAllView(LoginRequiredMixin, generic.ListView):
 
         # Specific fields
         owner = self.request.GET.get("owner")
-        categories = self.request.GET.getlist("category")
+        resource_types = self.request.GET.getlist("resource_type")
+        statuses = self.request.GET.getlist("status")
 
         # Specifically for trending/ url
         trending = self.request.GET.get("trending") == "true"
@@ -153,22 +342,42 @@ class CardAllView(LoginRequiredMixin, generic.ListView):
 
         # Specifically for my_cards/ url
         if owner == "me" and not (user.is_staff or user.is_superuser):
-            queryset = queryset.filter(owned_or_maintained_filter(user))
+            queryset = owned_or_contacted_cards(queryset, user)
 
         # These match the model and are a bunch of OR statements
         if query:
+            normalized_query = query.casefold()
+            matching_contact_ids = [
+                card.pk
+                for card in queryset
+                if any(
+                    normalized_query in value.casefold()
+                    for contact in card.ownership_contacts
+                    if isinstance(contact, dict)
+                    for value in (
+                        contact.get("owner_name", ""),
+                        *contact.get("contact_emails", []),
+                        *contact.get("institutions", []),
+                    )
+                    if isinstance(value, str)
+                )
+            ]
             queryset = queryset.filter(
                 Q(owner__username__icontains=query)
                 | Q(owner__email__icontains=query)
                 | Q(name__icontains=query)
-                | Q(description__icontains=query)
-                | Q(maintainers__icontains=query)
-                | Q(institution__icontains=query)
+                | Q(short_description__icontains=query)
+                | Q(long_description__icontains=query)
+                | Q(domain__icontains=query)
                 | Q(tags__icontains=query)
+                | Q(pk__in=matching_contact_ids)
             )
 
-        if categories:
-            queryset = queryset.filter(category__in=categories)
+        if resource_types:
+            queryset = queryset.filter(resource_type__in=resource_types)
+
+        if statuses:
+            queryset = queryset.filter(status__in=statuses)
 
         if trending:
             start_date = timezone.localdate() - timedelta(days=30)
@@ -187,23 +396,24 @@ class CardAllView(LoginRequiredMixin, generic.ListView):
                 .order_by("-trending_score", "name")
             )
         else:
-            queryset.order_by("name")
+            queryset = queryset.order_by("name")
 
         return queryset
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
-        """Add the current search and category filters to the context for the HTML template when page refreshes.
+        """Preserve active directory controls in the rendered template context.
 
         Args:
             **kwargs: Additional context arguments supplied by Django.
 
         Returns:
-            dict[str, Any]: Template context containing active filters.
+            Template context containing active filters and display mode.
         """
         context = super().get_context_data(**kwargs)
 
         context["search_query"] = self.request.GET.get("query", "")
-        context["selected_categories"] = self.request.GET.getlist("category")
+        context["selected_categories"] = self.request.GET.getlist("resource_type")
+        context["selected_statuses"] = self.request.GET.getlist("status")
         context["owner_filter"] = self.request.GET.get("owner", "")
         context["trending"] = self.request.GET.get("trending")
         context["resource_view"] = self.request.GET.get("view", "grid")
