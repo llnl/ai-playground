@@ -14,6 +14,7 @@ from django.urls import reverse_lazy
 from django.utils import timezone
 from django.views import generic
 
+from .authorization import can_manage_card, manageable_cards
 from .forms import (
     PROFILE_FORMS,
     CardForm,
@@ -27,28 +28,6 @@ from .forms import (
     tools_initial,
 )
 from .models import CardMetrics, Cards, MCPServerProfile
-
-
-def owned_or_contacted_cards(queryset: QuerySet, user: Any) -> QuerySet:
-    """Return cards the user owns or may manage as an ownership contact.
-
-    Nested ownership contacts are stored in JSON and checked in Python because
-    JSON containment support differs between supported databases. A blank email
-    never grants contact access; ownership access remains unaffected.
-
-    Args:
-        queryset: Candidate cards to test without changing its existing filters.
-        user: Authenticated user requesting management access.
-
-    Returns:
-        A queryset limited to matching card primary keys.
-    """
-    allowed_ids = [
-        card.pk
-        for card in queryset
-        if card.owner_id == user.pk or (bool(user.email) and user.email in card.contact_emails)
-    ]
-    return queryset.filter(pk__in=allowed_ids)
 
 
 class CardRegistrationMixin:
@@ -224,6 +203,20 @@ class CardDetailView(LoginRequiredMixin, generic.DetailView):
     template_name = "cards/detail.html"
     context_object_name = "card"
 
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        """Expose the shared management policy to detail-page controls.
+
+        Args:
+            **kwargs: Context values supplied by Django's detail view.
+
+        Returns:
+            Template context including whether the current user may manage the
+            displayed card.
+        """
+        context = super().get_context_data(**kwargs)
+        context["can_manage_card"] = can_manage_card(self.request.user, self.object)
+        return context
+
     # get is special built in function when page loads
     def get(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         """Render the card detail page and increment its daily click count.
@@ -271,10 +264,7 @@ class CardUpdateView(CardRegistrationMixin, LoginRequiredMixin, generic.UpdateVi
         user = self.request.user
         queryset = Cards.objects.all()
 
-        if user.is_staff or user.is_superuser:
-            return queryset
-
-        return owned_or_contacted_cards(queryset, user)
+        return manageable_cards(queryset, user)
 
 
 class CardDeleteView(LoginRequiredMixin, generic.DeleteView):
@@ -299,10 +289,7 @@ class CardDeleteView(LoginRequiredMixin, generic.DeleteView):
         user = self.request.user
         queryset = Cards.objects.all()
 
-        if user.is_staff or user.is_superuser:
-            return queryset
-
-        return owned_or_contacted_cards(queryset, user)
+        return manageable_cards(queryset, user)
 
 
 class CardAllView(LoginRequiredMixin, generic.ListView):
@@ -341,8 +328,8 @@ class CardAllView(LoginRequiredMixin, generic.ListView):
         queryset = Cards.objects.all()
 
         # Specifically for my_cards/ url
-        if owner == "me" and not (user.is_staff or user.is_superuser):
-            queryset = owned_or_contacted_cards(queryset, user)
+        if owner == "me":
+            queryset = manageable_cards(queryset, user)
 
         # These match the model and are a bunch of OR statements
         if query:

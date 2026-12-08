@@ -10,11 +10,11 @@ from typing import Any, TypedDict
 from django import forms
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import transaction
 from django.forms import formset_factory
 from django.forms.formsets import BaseFormSet
 
 from .models import AgentProfile, Cards, MCPServerProfile, SkillProfile
+from .services import create_card_with_profile, update_card_with_profile
 
 
 class OwnershipContact(TypedDict):
@@ -571,7 +571,6 @@ PROFILE_FORMS = {
 }
 
 
-@transaction.atomic
 def save_card_with_profile(card_form: CardForm, profile_form: ProfileForm, owner: Any | None = None) -> Cards:
     """Save shared metadata and exactly one matching profile atomically.
 
@@ -599,24 +598,26 @@ def save_card_with_profile(card_form: CardForm, profile_form: ProfileForm, owner
     if not card_form.is_valid() or not profile_form.is_valid():
         raise ValueError("Both forms must be valid before saving.")
 
-    resource_type = card_form.cleaned_data["resource_type"]
-    if profile_form.expected_resource_type != resource_type:
-        raise ValidationError("Profile type must match the card resource type.")
+    # Let ModelForm apply file-field clear/upload semantics before translating
+    # the validated instance into interface-neutral service values.
+    prepared_card = card_form.save(commit=False)
+    card_data = {field: getattr(prepared_card, field) for field in card_form._meta.fields}
+    profile_data = dict(profile_form.cleaned_data)
+    # MCP tools are managed by a separate formset and attached to the form's
+    # model instance by the view before this adapter is called.
+    if isinstance(profile_form.instance, MCPServerProfile):
+        profile_data["tools"] = profile_form.instance.tools
 
-    card = card_form.save(commit=False)
-    if owner is not None:
-        card.owner = owner
-    card.full_clean()
-    card.save()
-
-    # Updates may change type, so remove every non-matching profile.
-    for relation in ("mcp_server_profile", "agent_profile", "skill_profile"):
-        existing_profile = getattr(card, relation, None)
-        if existing_profile and existing_profile.expected_resource_type != resource_type:
-            existing_profile.delete()
-
-    profile = profile_form.save(commit=False)
-    profile.card = card
-    profile.full_clean()
-    profile.save()
-    return card
+    if card_form.instance.pk:
+        return update_card_with_profile(
+            card=card_form.instance,
+            card_data=card_data,
+            profile_data=profile_data,
+            profile_resource_type=profile_form.expected_resource_type,
+        )
+    return create_card_with_profile(
+        card_data=card_data,
+        profile_data=profile_data,
+        profile_resource_type=profile_form.expected_resource_type,
+        owner=owner,
+    )

@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from .authorization import can_manage_card
 from .models import Cards
 from .serializers import CardSerializer
 
@@ -51,13 +52,7 @@ class CardPermission(permissions.BasePermission):
         if request.method in permissions.SAFE_METHODS:
             return True
 
-        user = request.user
-        is_staff = user.is_staff
-        is_superuser = user.is_superuser
-        is_owner = obj.owner_id == user.id
-        is_contact = bool(user.email) and user.email in obj.contact_emails
-
-        return is_staff or is_superuser or is_owner or is_contact
+        return can_manage_card(request.user, obj)
 
 
 class CardViewSet(viewsets.ModelViewSet):
