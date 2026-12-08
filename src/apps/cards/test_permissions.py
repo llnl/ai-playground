@@ -77,11 +77,14 @@ class CardPermissionsTests(TestCase):
 
     def test_detail_controls_follow_management_permissions(self) -> None:
         """Keep detail-page controls consistent with server authorization."""
+        update_url = reverse("cards:card_update", args=[self.card.pk])
+        delete_trigger = f"document.getElementById('delete-card-{self.card.pk}').showModal()"
         content = render_to_string(
             "cards/detail.html",
             {"user": self.user, "card": self.card, "can_manage_card": can_manage_card(self.user, self.card)},
         )
-        self.assertNotIn("Update resource", content)
+        self.assertNotIn(update_url, content)
+        self.assertNotIn(delete_trigger, content)
         for permitted_user in (self.owner, self.contact):
             with self.subTest(user=permitted_user.username):
                 content = render_to_string(
@@ -92,8 +95,8 @@ class CardPermissionsTests(TestCase):
                         "can_manage_card": can_manage_card(permitted_user, self.card),
                     },
                 )
-                self.assertIn("Update resource", content)
-                self.assertIn("Delete resource", content)
+                self.assertIn(update_url, content)
+                self.assertIn(delete_trigger, content)
 
     def test_staff_and_superusers_retain_access_without_email(self) -> None:
         """Preserve administrative access independently of ownership contacts."""
