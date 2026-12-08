@@ -451,34 +451,6 @@ class MCPServerProfileForm(ProfileForm):
         self.fields["installation_instructions"].label = "Installation instructions"
         self.fields["installation_instructions"].help_text = "Required when an endpoint URL is not provided."
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Add MCP examples and explain its conditional connection fields.
-
-        Neither connection field is independently required: an MCP server must
-        provide an endpoint URL, installation instructions, or both. Model
-        validation enforces that rule after the form has parsed both values.
-        """
-        super().__init__(*args, **kwargs)
-        placeholders = {
-            "endpoint_url": "Example: https://mcp.example.org/server",
-            "installation_instructions": (
-                "Example: Run uvx example-mcp-server, then add it to your MCP client configuration."
-            ),
-            "protocol_version": "Example: 2025-06-18",
-            "transport": "Example: stdio or streamable HTTP",
-            "deployment_mode": "Example: Local, remote, or containerized",
-            "authentication_method": "Example: OAuth 2.0, API key, or none",
-            "runtime_requirements": "Example: Python 3.12 or Node.js 22",
-            "capabilities": "Example: Tools, resources, or prompts",
-            "required_permissions": "Example: Read access to the project directory",
-        }
-        for name, placeholder in placeholders.items():
-            self.fields[name].widget.attrs["placeholder"] = placeholder
-        self.fields["endpoint_url"].label = "Endpoint URL"
-        self.fields["endpoint_url"].help_text = "Required when installation instructions are not provided."
-        self.fields["installation_instructions"].label = "Installation instructions"
-        self.fields["installation_instructions"].help_text = "Required when an endpoint URL is not provided."
-
 
 class AgentProfileForm(ProfileForm):
     """Collect agent metadata while assigning ``card`` server-side.
