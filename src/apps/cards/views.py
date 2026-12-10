@@ -20,14 +20,12 @@ from .forms import (
     CardForm,
     OwnershipFormSet,
     ProfileForm,
-    ToolFormSet,
     ownership_contacts_from_formset,
     ownership_initial,
     save_card_with_profile,
-    tools_from_formset,
-    tools_initial,
 )
-from .models import CardMetrics, Cards, MCPServerProfile
+from .models import CardMetrics, Cards
+from .registration_adapters import RegistrationForms, get_registration_adapter, iter_registration_adapters
 
 
 class CardRegistrationMixin:
@@ -39,17 +37,10 @@ class CardRegistrationMixin:
     by :class:`Cards` before the shared form is validated.
 
     Attributes:
-        profile_prefixes: Stable form prefixes used to prevent similarly named
-            fields from different resource profiles colliding in one request.
         object: Existing card during updates, or ``None`` during creation.
     """
 
     object: Cards | None
-    profile_prefixes = {
-        Cards.ResourceType.MCP_SERVER: "mcp",
-        Cards.ResourceType.AGENT: "agent",
-        Cards.ResourceType.SKILL: "skill",
-    }
 
     def get_ownership_formset(self) -> BaseFormSet:
         """Build ownership controls from submitted or persisted metadata.
@@ -82,7 +73,8 @@ class CardRegistrationMixin:
         selected = self.request.POST.get("resource_type", default_type)
         current_profile = self.object.get_profile() if self.object is not None else None
         profile_forms: dict[str, ProfileForm] = {}
-        for resource_type, form_class in PROFILE_FORMS.items():
+        for resource_type, adapter in iter_registration_adapters():
+            form_class = PROFILE_FORMS[resource_type]
             instance = (
                 current_profile
                 if current_profile is not None and current_profile.expected_resource_type == resource_type
@@ -91,23 +83,16 @@ class CardRegistrationMixin:
             profile_forms[resource_type] = form_class(
                 self.request.POST if self.request.method == "POST" else None,
                 instance=instance,
-                prefix=self.profile_prefixes[resource_type],
+                prefix=adapter.profile_prefix,
             )
         return profile_forms, selected
 
-    def get_tool_formset(self) -> BaseFormSet:
-        """Build structured MCP tool rows for creation or editing.
-
-        Returns:
-            A POST-bound tool formset during submission. On GET, existing MCP
-            tools become initial name-and-description rows; new cards receive
-            one empty row from the formset's ``extra`` setting.
-        """
-        if self.request.method == "POST":
-            return ToolFormSet(self.request.POST, prefix="tools")
-        current_profile = self.object.get_profile() if self.object is not None else None
-        initial = tools_initial(current_profile.tools) if isinstance(current_profile, MCPServerProfile) else []
-        return ToolFormSet(initial=initial, prefix="tools")
+    def get_related_registration_forms(self) -> dict[str, RegistrationForms]:
+        """Build every adapter's optional related controls for rendering."""
+        return {
+            resource_type: adapter.build_forms(request=self.request, card=self.object)
+            for resource_type, adapter in iter_registration_adapters()
+        }
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
         """Add profile forms and ownership controls to the template context.
@@ -123,7 +108,10 @@ class CardRegistrationMixin:
             profile_forms, _ = self.get_profile_forms()
             context["profile_forms"] = profile_forms
         context.setdefault("ownership_formset", self.get_ownership_formset())
-        context.setdefault("tool_formset", self.get_tool_formset())
+        related_forms = context.pop("related_registration_forms", None) or self.get_related_registration_forms()
+        for contribution in related_forms.values():
+            for name, value in contribution.context.items():
+                context.setdefault(name, value)
         return context
 
     def get_registration_form(self, ownership_formset: BaseFormSet) -> CardForm:
@@ -171,19 +159,27 @@ class CardRegistrationMixin:
         form = self.get_registration_form(ownership_formset)
         profile_forms, selected = self.get_profile_forms()
         profile_form = profile_forms.get(selected, profile_forms[Cards.ResourceType.MCP_SERVER])
-        tool_formset = self.get_tool_formset()
-        tools_valid = selected != Cards.ResourceType.MCP_SERVER or tool_formset.is_valid()
-        if tools_valid and selected == Cards.ResourceType.MCP_SERVER:
-            profile_form.instance.tools = tools_from_formset(tool_formset)
-        if ownership_valid and tools_valid and form.is_valid() and profile_form.is_valid():
-            self.object = save_card_with_profile(form, profile_form, owner=self.get_registration_owner())
+        related_forms = self.get_related_registration_forms()
+        adapter = get_registration_adapter(selected)
+        related_valid = adapter.is_valid(related_forms[selected])
+        if ownership_valid and related_valid and form.is_valid() and profile_form.is_valid():
+            profile_data, related_data = adapter.prepare_write_data(
+                profile_form=profile_form, forms=related_forms[selected]
+            )
+            self.object = save_card_with_profile(
+                form,
+                profile_form,
+                owner=self.get_registration_owner(),
+                profile_data=profile_data,
+                related_data=related_data,
+            )
             return generic.edit.FormMixin.form_valid(self, form)
         return self.render_to_response(
             self.get_context_data(
                 form=form,
                 profile_forms=profile_forms,
                 ownership_formset=ownership_formset,
-                tool_formset=tool_formset,
+                related_registration_forms=related_forms,
             )
         )
 
