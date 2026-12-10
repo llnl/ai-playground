@@ -10,7 +10,7 @@ from rest_framework import serializers
 
 from .models import AgentProfile, Cards, MCPServerProfile, SkillProfile
 from .profiles import get_profile_relation, iter_profile_relations
-from .services import create_card_with_profile, update_card_with_profile
+from .write_adapters import get_card_write_adapter
 
 
 class ValidatedModelSerializer(serializers.ModelSerializer):
@@ -223,13 +223,12 @@ class CardSerializer(serializers.ModelSerializer):
         """
         profiles = self._pop_profiles(validated_data)
         resource_type = validated_data["resource_type"]
-        relation = get_profile_relation(resource_type)
         owner = validated_data.pop("owner", None)
         try:
-            return create_card_with_profile(
+            return get_card_write_adapter(resource_type).create(
                 card_data=validated_data,
-                profile_data=profiles[relation],
-                profile_resource_type=resource_type,
+                profiles=profiles,
+                related_data={},
                 owner=owner,
             )
         except DjangoValidationError as error:
@@ -259,14 +258,12 @@ class CardSerializer(serializers.ModelSerializer):
         """
         profiles = self._pop_profiles(validated_data)
         resource_type = validated_data.get("resource_type", instance.resource_type)
-        relation = get_profile_relation(resource_type)
-        profile_data = profiles.get(relation)
         try:
-            return update_card_with_profile(
+            return get_card_write_adapter(resource_type).update(
                 card=instance,
                 card_data=validated_data,
-                profile_data=profile_data,
-                profile_resource_type=resource_type if profile_data is not None else None,
+                profiles=profiles,
+                related_data={},
             )
         except DjangoValidationError as error:
             raise serializers.ValidationError(

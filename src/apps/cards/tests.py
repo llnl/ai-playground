@@ -16,7 +16,13 @@ from .profiles import (
     iter_profile_definitions,
     iter_profile_relations,
 )
+from .registration_adapters import (
+    MCPServerRegistrationAdapter,
+    StandardRegistrationAdapter,
+    get_registration_adapter,
+)
 from .services import create_card_with_profile, update_card_with_profile
+from .write_adapters import StandardProfileWriteAdapter, get_card_write_adapter
 
 ############################################
 # Backend contract tests for catalog cards #
@@ -374,6 +380,20 @@ class CardPersistenceServiceTests(TestCase):
             owner=self.user,
         )
         self.assertEqual(card.mcp_server_profile.tools, tools)
+
+
+class CardAdapterRegistryTests(TestCase):
+    """Verify behavior-preserving write and HTML adapter dispatch."""
+
+    def test_all_existing_types_use_standard_write_adapter(self):
+        """Use generic persistence for all current profile-backed types."""
+        for resource_type in Cards.ResourceType.values:
+            self.assertIsInstance(get_card_write_adapter(resource_type), StandardProfileWriteAdapter)
+
+    def test_mcp_uses_specialized_registration_adapter(self):
+        """Keep MCP tool formset handling outside the registration view."""
+        self.assertIsInstance(get_registration_adapter(Cards.ResourceType.MCP_SERVER), MCPServerRegistrationAdapter)
+        self.assertIsInstance(get_registration_adapter(Cards.ResourceType.AGENT), StandardRegistrationAdapter)
 
 
 class CardPermissionTests(TestCase):
