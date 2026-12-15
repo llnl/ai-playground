@@ -237,6 +237,21 @@ include the matching `mcp_server_profile`, `agent_profile`, or `skill_profile`.
 Ownership contacts require an owner name, owner type, and at least one valid
 email address.
 
+### Adding a profile-backed resource type
+
+To add another profile-backed resource type to the codebase:
+
+1. Add the value to `Cards.ResourceType`.
+2. Define its `TypeProfile` model, including the matching
+   `expected_resource_type` and one-to-one card relation.
+3. Add the relation and model to the registry in `src/apps/cards/profiles.py`.
+4. Add its HTML form to `PROFILE_FORMS` and its nested API serializer field.
+5. Add the corresponding templates, routes or endpoints, and registry,
+   persistence, HTML, and API tests.
+
+Card and profile writes must use `src/apps/cards/services.py`; callers should
+not add a separate persistence path.
+
 ### Container deployment
 
 Container build, runtime, OpenShift, GHCR publishing, and cleanup instructions

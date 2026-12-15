@@ -10,11 +10,12 @@ from typing import Any, TypedDict
 from django import forms
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import transaction
 from django.forms import formset_factory
 from django.forms.formsets import BaseFormSet
 
 from .models import AgentProfile, Cards, MCPServerProfile, SkillProfile
+from .profiles import get_profile_relation
+from .write_adapters import get_card_write_adapter
 
 
 class OwnershipContact(TypedDict):
@@ -571,8 +572,13 @@ PROFILE_FORMS = {
 }
 
 
-@transaction.atomic
-def save_card_with_profile(card_form: CardForm, profile_form: ProfileForm, owner: Any | None = None) -> Cards:
+def save_card_with_profile(
+    card_form: CardForm,
+    profile_form: ProfileForm,
+    owner: Any | None = None,
+    profile_data: dict[str, Any] | None = None,
+    related_data: dict[str, Any] | None = None,
+) -> Cards:
     """Save shared metadata and exactly one matching profile atomically.
 
     The helper supports both creation and update. When an update changes the
@@ -587,6 +593,9 @@ def save_card_with_profile(card_form: CardForm, profile_form: ProfileForm, owner
             ``card_form``.
         owner: Optional authenticated Django user to assign on creation. When
             omitted, an existing card's owner remains unchanged.
+        profile_data: Prepared model-ready profile values, or ``None`` to use
+            the profile form's cleaned values.
+        related_data: Prepared aggregate relationships, or an empty mapping.
 
     Returns:
         The saved card with its matching profile persisted.
@@ -599,24 +608,25 @@ def save_card_with_profile(card_form: CardForm, profile_form: ProfileForm, owner
     if not card_form.is_valid() or not profile_form.is_valid():
         raise ValueError("Both forms must be valid before saving.")
 
-    resource_type = card_form.cleaned_data["resource_type"]
-    if profile_form.expected_resource_type != resource_type:
-        raise ValidationError("Profile type must match the card resource type.")
+    # Let ModelForm apply file-field clear/upload semantics before translating
+    # the validated instance into interface-neutral service values.
+    prepared_card = card_form.save(commit=False)
+    card_data = {field: getattr(prepared_card, field) for field in card_form._meta.fields}
+    profile_data = dict(profile_form.cleaned_data) if profile_data is None else profile_data
+    profiles = {get_profile_relation(profile_form.expected_resource_type): profile_data}
+    related_data = related_data or {}
+    adapter = get_card_write_adapter(card_data["resource_type"])
 
-    card = card_form.save(commit=False)
-    if owner is not None:
-        card.owner = owner
-    card.full_clean()
-    card.save()
-
-    # Updates may change type, so remove every non-matching profile.
-    for relation in ("mcp_server_profile", "agent_profile", "skill_profile"):
-        existing_profile = getattr(card, relation, None)
-        if existing_profile and existing_profile.expected_resource_type != resource_type:
-            existing_profile.delete()
-
-    profile = profile_form.save(commit=False)
-    profile.card = card
-    profile.full_clean()
-    profile.save()
-    return card
+    if card_form.instance.pk:
+        return adapter.update(
+            card=card_form.instance,
+            card_data=card_data,
+            profiles=profiles,
+            related_data=related_data,
+        )
+    return adapter.create(
+        card_data=card_data,
+        profiles=profiles,
+        related_data=related_data,
+        owner=owner,
+    )

@@ -241,12 +241,13 @@ class Cards(models.Model):
             returned when the resource type is unsupported or the expected
             one-to-one relation has not been created.
         """
-        relation = {
-            self.ResourceType.MCP_SERVER: "mcp_server_profile",
-            self.ResourceType.AGENT: "agent_profile",
-            self.ResourceType.SKILL: "skill_profile",
-        }.get(self.resource_type)
-        return getattr(self, relation, None) if relation else None
+        from .profiles import get_profile_relation
+
+        try:
+            relation = get_profile_relation(self.resource_type)
+        except ValidationError:
+            return None
+        return getattr(self, relation, None)
 
     def has_type_profile(self) -> bool:
         """Check that exactly one profile exists and matches ``resource_type``.
@@ -255,8 +256,9 @@ class Cards(models.Model):
             ``True`` only when no unrelated profile exists and
             :meth:`get_profile` resolves to the single attached profile.
         """
-        profile_names = ("mcp_server_profile", "agent_profile", "skill_profile")
-        profiles = [getattr(self, name, None) for name in profile_names]
+        from .profiles import iter_profile_relations
+
+        profiles = [getattr(self, name, None) for name in iter_profile_relations()]
         return sum(profile is not None for profile in profiles) == 1 and self.get_profile() is not None
 
     def get_absolute_url(self) -> str:
@@ -291,13 +293,17 @@ class TypeProfile(models.Model):
         if self.card_id and self.card.resource_type != self.expected_resource_type:
             raise ValidationError({"card": "Profile type must match the card resource type."})
         if self.card_id:
-            profile_relations = ("mcp_server_profile", "agent_profile", "skill_profile")
-            other_profiles = [
-                profile
-                for relation in profile_relations
-                if (profile := getattr(self.card, relation, None)) is not None and profile.pk != self.pk
-            ]
-            if other_profiles:
+            from .profiles import iter_profile_definitions
+
+            has_other_profile = any(
+                (
+                    definition.model.objects.filter(card_id=self.card_id).exclude(pk=self.pk).exists()
+                    if definition.model is type(self)
+                    else definition.model.objects.filter(card_id=self.card_id).exists()
+                )
+                for definition in iter_profile_definitions()
+            )
+            if has_other_profile:
                 raise ValidationError({"card": "A card can have only one type-specific profile."})
 
 

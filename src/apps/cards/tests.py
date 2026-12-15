@@ -9,6 +9,20 @@ from rest_framework.test import APITestCase
 
 from .forms import AgentProfileForm, CardForm, MCPServerProfileForm, SkillProfileForm, save_card_with_profile
 from .models import AgentProfile, Cards, MCPServerProfile, SkillProfile
+from .profiles import (
+    get_profile_definition,
+    get_profile_model,
+    get_profile_relation,
+    iter_profile_definitions,
+    iter_profile_relations,
+)
+from .registration_adapters import (
+    MCPServerRegistrationAdapter,
+    StandardRegistrationAdapter,
+    get_registration_adapter,
+)
+from .services import create_card_with_profile, update_card_with_profile
+from .write_adapters import StandardProfileWriteAdapter, get_card_write_adapter
 
 ############################################
 # Backend contract tests for catalog cards #
@@ -99,6 +113,35 @@ class CardModelTests(TestCase):
         card.save(update_fields=["resource_type"])
         with self.assertRaises(ValidationError):
             AgentProfile(card=card, primary_purpose="Help").full_clean()
+
+
+class ProfileRegistryTests(TestCase):
+    """Verify that profile domain metadata has one complete registry."""
+
+    def test_registry_exactly_covers_resource_types(self):
+        """Require one definition for every resource type and no extras."""
+        definitions = tuple(iter_profile_definitions())
+        self.assertEqual({item.resource_type for item in definitions}, set(Cards.ResourceType.values))
+        self.assertEqual(len(definitions), len(Cards.ResourceType.values))
+        self.assertEqual(len(set(iter_profile_relations())), len(definitions))
+
+    def test_registry_resolves_existing_models_and_relations(self):
+        """Resolve each type to its declared model and one-to-one relation."""
+        expected = {
+            Cards.ResourceType.MCP_SERVER: ("mcp_server_profile", MCPServerProfile),
+            Cards.ResourceType.AGENT: ("agent_profile", AgentProfile),
+            Cards.ResourceType.SKILL: ("skill_profile", SkillProfile),
+        }
+        for resource_type, (relation, model) in expected.items():
+            with self.subTest(resource_type=resource_type):
+                self.assertEqual(get_profile_relation(resource_type), relation)
+                self.assertIs(get_profile_model(resource_type), model)
+                self.assertEqual(model.expected_resource_type, resource_type)
+
+    def test_unknown_resource_type_has_controlled_error(self):
+        """Reject unknown types with a Django validation error, not a key error."""
+        with self.assertRaises(ValidationError):
+            get_profile_definition("unknown")
 
 
 class CardFormTests(TestCase):
@@ -210,6 +253,149 @@ class CardSaveTests(TestCase):
         self.assertTrue(SkillProfile.objects.filter(card=updated).exists())
 
 
+class CardPersistenceServiceTests(TestCase):
+    """Test interface-neutral card and profile persistence behavior."""
+
+    def setUp(self):
+        """Create an owner used by direct service calls."""
+        self.user = get_user_model().objects.create_user("service-owner", "service@example.org", "password")
+
+    def test_create_each_profile_type(self):
+        """Create every current resource type with exactly one matching profile."""
+        cases = (
+            (Cards.ResourceType.MCP_SERVER, {"endpoint_url": "https://example.org/mcp"}),
+            (Cards.ResourceType.AGENT, {"primary_purpose": "Coordinate work"}),
+            (Cards.ResourceType.SKILL, {"purpose": "Teach a workflow"}),
+        )
+        for index, (resource_type, profile_data) in enumerate(cases):
+            with self.subTest(resource_type=resource_type):
+                data = card_data(resource_type)
+                data["name"] = f"Service card {index}"
+                card = create_card_with_profile(
+                    card_data=data,
+                    profile_data=profile_data,
+                    profile_resource_type=resource_type,
+                    owner=self.user,
+                )
+                self.assertEqual(card.owner, self.user)
+                self.assertTrue(card.has_type_profile())
+
+    def test_shared_partial_update_leaves_profile_and_owner_unchanged(self):
+        """Permit an unchanged-type update with no submitted profile values."""
+        card = create_card_with_profile(
+            card_data=card_data(Cards.ResourceType.AGENT),
+            profile_data={"primary_purpose": "Original purpose"},
+            profile_resource_type=Cards.ResourceType.AGENT,
+            owner=self.user,
+        )
+        profile_pk = card.agent_profile.pk
+        updated = update_card_with_profile(card=card, card_data={"version": "2.0"})
+        self.assertEqual(updated.owner, self.user)
+        self.assertEqual(updated.agent_profile.pk, profile_pk)
+        self.assertEqual(updated.agent_profile.primary_purpose, "Original purpose")
+
+    def test_update_ignores_owner_reassignment(self):
+        """Keep ownership create-only even if a service caller supplies it."""
+        other_user = get_user_model().objects.create_user("other-owner", "other-owner@example.org", "password")
+        card = create_card_with_profile(
+            card_data=card_data(Cards.ResourceType.AGENT),
+            profile_data={"primary_purpose": "Original purpose"},
+            profile_resource_type=Cards.ResourceType.AGENT,
+            owner=self.user,
+        )
+        update_card_with_profile(card=card, card_data={"owner": other_user, "version": "2.0"})
+        card.refresh_from_db()
+        self.assertEqual(card.owner, self.user)
+
+    def test_unchanged_type_can_update_profile(self):
+        """Update the existing profile without replacing it."""
+        card = create_card_with_profile(
+            card_data=card_data(Cards.ResourceType.SKILL),
+            profile_data={"purpose": "Original purpose"},
+            profile_resource_type=Cards.ResourceType.SKILL,
+            owner=self.user,
+        )
+        profile_pk = card.skill_profile.pk
+        update_card_with_profile(
+            card=card,
+            card_data={},
+            profile_data={"purpose": "Updated purpose"},
+            profile_resource_type=Cards.ResourceType.SKILL,
+        )
+        card.refresh_from_db()
+        self.assertEqual(card.skill_profile.pk, profile_pk)
+        self.assertEqual(card.skill_profile.purpose, "Updated purpose")
+
+    def test_type_change_requires_matching_profile(self):
+        """Reject missing and mismatched replacement profiles."""
+        card = create_card_with_profile(
+            card_data=card_data(),
+            profile_data={"endpoint_url": "https://example.org/mcp"},
+            profile_resource_type=Cards.ResourceType.MCP_SERVER,
+            owner=self.user,
+        )
+        with self.assertRaises(ValidationError):
+            update_card_with_profile(card=card, card_data={"resource_type": Cards.ResourceType.AGENT})
+        card.refresh_from_db()
+        self.assertEqual(card.resource_type, Cards.ResourceType.MCP_SERVER)
+
+        with self.assertRaises(ValidationError):
+            update_card_with_profile(
+                card=card,
+                card_data={"resource_type": Cards.ResourceType.AGENT},
+                profile_data={"primary_purpose": "Help"},
+                profile_resource_type=Cards.ResourceType.SKILL,
+            )
+        card.refresh_from_db()
+        self.assertEqual(card.resource_type, Cards.ResourceType.MCP_SERVER)
+
+    def test_invalid_replacement_rolls_back_card_and_old_profile_deletion(self):
+        """Restore the previous card and profile when replacement validation fails."""
+        card = create_card_with_profile(
+            card_data=card_data(),
+            profile_data={"endpoint_url": "https://example.org/mcp"},
+            profile_resource_type=Cards.ResourceType.MCP_SERVER,
+            owner=self.user,
+        )
+        with self.assertRaises(ValidationError):
+            update_card_with_profile(
+                card=card,
+                card_data={"resource_type": Cards.ResourceType.AGENT, "name": "Should roll back"},
+                profile_data={"primary_purpose": ""},
+                profile_resource_type=Cards.ResourceType.AGENT,
+            )
+        card.refresh_from_db()
+        self.assertEqual(card.resource_type, Cards.ResourceType.MCP_SERVER)
+        self.assertEqual(card.name, "Example resource")
+        self.assertTrue(MCPServerProfile.objects.filter(card=card).exists())
+        self.assertFalse(AgentProfile.objects.filter(card=card).exists())
+
+    def test_mcp_tools_are_preserved(self):
+        """Persist structured MCP tool values through the shared service."""
+        tools = [{"name": "run", "description": "Run a task"}]
+        card = create_card_with_profile(
+            card_data=card_data(),
+            profile_data={"endpoint_url": "https://example.org/mcp", "tools": tools},
+            profile_resource_type=Cards.ResourceType.MCP_SERVER,
+            owner=self.user,
+        )
+        self.assertEqual(card.mcp_server_profile.tools, tools)
+
+
+class CardAdapterRegistryTests(TestCase):
+    """Verify behavior-preserving write and HTML adapter dispatch."""
+
+    def test_all_existing_types_use_standard_write_adapter(self):
+        """Use generic persistence for all current profile-backed types."""
+        for resource_type in Cards.ResourceType.values:
+            self.assertIsInstance(get_card_write_adapter(resource_type), StandardProfileWriteAdapter)
+
+    def test_mcp_uses_specialized_registration_adapter(self):
+        """Keep MCP tool formset handling outside the registration view."""
+        self.assertIsInstance(get_registration_adapter(Cards.ResourceType.MCP_SERVER), MCPServerRegistrationAdapter)
+        self.assertIsInstance(get_registration_adapter(Cards.ResourceType.AGENT), StandardRegistrationAdapter)
+
+
 class CardPermissionTests(TestCase):
     """Test owner, contact, staff, and unrelated-user permissions."""
 
@@ -258,6 +444,28 @@ class CardRegistrationUITests(TestCase):
         """Log in a user who can access registration pages."""
         self.user = get_user_model().objects.create_user("registrar", "registrar@example.org", "password")
         self.client.force_login(self.user)
+
+    @staticmethod
+    def invalid_type_payload(resource_type: str | None) -> dict[str, str]:
+        """Return otherwise-valid registration data with a malformed type."""
+        data = {
+            "name": "Malformed type submission",
+            "short_description": "Tests server-side resource type validation.",
+            "long_description": "A complete description for a request whose resource type is invalid.",
+            "domain": "Testing",
+            "status": Cards.Status.ACTIVE,
+            "owners-TOTAL_FORMS": "1",
+            "owners-INITIAL_FORMS": "0",
+            "owners-MIN_NUM_FORMS": "1",
+            "owners-MAX_NUM_FORMS": "1000",
+            "owners-0-owner_name": "Applied AI Team",
+            "owners-0-owner_type": "team",
+            "owners-0-contact_emails": "ai@example.org",
+            "owners-0-institutions": "Example Laboratory",
+        }
+        if resource_type is not None:
+            data["resource_type"] = resource_type
+        return data
 
     def test_create_page_renders_all_progressively_enhanced_profile_sections(self):
         """Keep every type available for no-JavaScript submission and browser switching."""
@@ -324,6 +532,39 @@ class CardRegistrationUITests(TestCase):
         self.assertContains(response, "invalid-email is not a valid email address")
         self.assertContains(response, "Validate research inputs")
         self.assertFalse(Cards.objects.exists())
+
+    def test_create_rejects_missing_and_unknown_resource_types(self):
+        """Render field errors instead of dispatching malformed type values."""
+        for resource_type in (None, "", "unknown"):
+            with self.subTest(resource_type=resource_type):
+                response = self.client.post(
+                    reverse("cards:card_create"),
+                    self.invalid_type_payload(resource_type),
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("resource_type", response.context["form"].errors)
+                self.assertFalse(Cards.objects.filter(name="Malformed type submission").exists())
+
+    def test_update_rejects_missing_and_unknown_resource_types(self):
+        """Leave an existing card unchanged when its submitted type is invalid."""
+        card = Cards.objects.create(
+            owner=self.user,
+            **card_data(Cards.ResourceType.AGENT),
+        )
+        AgentProfile.objects.create(card=card, primary_purpose="Original purpose")
+        original_name = card.name
+        for resource_type in (None, "", "unknown"):
+            with self.subTest(resource_type=resource_type):
+                response = self.client.post(
+                    reverse("cards:card_update", args=[card.pk]),
+                    self.invalid_type_payload(resource_type),
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("resource_type", response.context["form"].errors)
+                card.refresh_from_db()
+                self.assertEqual(card.name, original_name)
+                self.assertEqual(card.resource_type, Cards.ResourceType.AGENT)
+                self.assertEqual(card.agent_profile.primary_purpose, "Original purpose")
 
     def test_mcp_registration_saves_structured_tool_formset(self):
         """Persist indexed tool name and description fields as JSON objects."""
@@ -562,6 +803,51 @@ class CardAPITests(APITestCase):
         response = self.client.patch(f"/api/v1/cards/{self.card.pk}/", {"name": "Changed"}, format="json")
         self.assertEqual(response.status_code, 403)
 
+    def test_owner_can_delete_card(self) -> None:
+        """Allow the card owner to delete through the API."""
+        self.client.force_authenticate(self.user)
+        response = self.client.delete(f"/api/v1/cards/{self.card.pk}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Cards.objects.filter(pk=self.card.pk).exists())
+
+    def test_ownership_contact_can_delete_card(self) -> None:
+        """Allow a listed ownership contact to delete through the API."""
+        contact = get_user_model().objects.create_user(
+            username="delete-contact", email="team@example.org", password="password"
+        )
+        self.client.force_authenticate(contact)
+        response = self.client.delete(f"/api/v1/cards/{self.card.pk}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Cards.objects.filter(pk=self.card.pk).exists())
+
+    def test_staff_and_superuser_can_delete_card(self) -> None:
+        """Allow administrative users to delete without ownership or contact access."""
+        users = get_user_model().objects
+        for index, flags in enumerate(({"is_staff": True}, {"is_superuser": True})):
+            with self.subTest(flags=flags):
+                user = users.create_user(username=f"administrator-{index}", password="password", **flags)
+                data = card_data(Cards.ResourceType.SKILL)
+                data["name"] = f"Administrative deletion {index}"
+                card = Cards.objects.create(owner=self.user, **data)
+                SkillProfile.objects.create(card=card, purpose="Test administrative deletion")
+                self.client.force_authenticate(user)
+                response = self.client.delete(f"/api/v1/cards/{card.pk}/")
+                self.assertEqual(response.status_code, 204)
+                self.assertFalse(Cards.objects.filter(pk=card.pk).exists())
+
+    def test_unrelated_user_cannot_delete_card(self) -> None:
+        """Reject API deletion by an unrelated authenticated user."""
+        self.client.force_authenticate(self.other_user)
+        response = self.client.delete(f"/api/v1/cards/{self.card.pk}/")
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Cards.objects.filter(pk=self.card.pk).exists())
+
+    def test_unauthenticated_user_cannot_delete_card(self) -> None:
+        """Reject unauthenticated API deletion requests."""
+        response = self.client.delete(f"/api/v1/cards/{self.card.pk}/")
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Cards.objects.filter(pk=self.card.pk).exists())
+
     def test_resource_type_endpoint(self) -> None:
         """Return cards matching the agent resource-type route."""
         self.client.force_authenticate(self.user)
@@ -595,3 +881,27 @@ class CardAPITests(APITestCase):
         self.client.force_authenticate(contact)
         response = self.client.patch(f"/api/v1/cards/{self.card.pk}/", {"version": "2.0"}, format="json")
         self.assertEqual(response.status_code, 200)
+
+    def test_partial_shared_update_may_omit_profile(self) -> None:
+        """Leave the existing profile unchanged on a shared-field PATCH."""
+        self.client.force_authenticate(self.user)
+        response = self.client.patch(f"/api/v1/cards/{self.card.pk}/", {"version": "2.0"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.card.refresh_from_db()
+        self.assertEqual(self.card.agent_profile.primary_purpose, "Test agent behavior")
+
+    def test_api_type_change_replaces_profile(self) -> None:
+        """Use the shared service to atomically replace a profile through the API."""
+        self.client.force_authenticate(self.user)
+        response = self.client.patch(
+            f"/api/v1/cards/{self.card.pk}/",
+            {
+                "resource_type": Cards.ResourceType.SKILL,
+                "skill_profile": {"purpose": "Teach test workflows"},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.card.refresh_from_db()
+        self.assertFalse(AgentProfile.objects.filter(card=self.card).exists())
+        self.assertEqual(self.card.skill_profile.purpose, "Teach test workflows")
