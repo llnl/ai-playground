@@ -160,11 +160,24 @@ class CardRegistrationMixin:
         profile_forms, selected = self.get_profile_forms()
         profile_form = profile_forms.get(selected, profile_forms[Cards.ResourceType.MCP_SERVER])
         related_forms = self.get_related_registration_forms()
-        adapter = get_registration_adapter(selected)
-        related_valid = adapter.is_valid(related_forms[selected])
-        if ownership_valid and related_valid and form.is_valid() and profile_form.is_valid():
+        form_valid = form.is_valid()
+        related_valid = False
+        profile_valid = False
+        adapter = None
+
+        # ``selected`` comes directly from request data and may be missing or
+        # forged. Dispatch only after CardForm has validated and normalized the
+        # resource type so malformed requests produce field errors, not a 500.
+        if form_valid:
+            validated_type = form.cleaned_data["resource_type"]
+            profile_form = profile_forms[validated_type]
+            adapter = get_registration_adapter(validated_type)
+            related_valid = adapter.is_valid(related_forms[validated_type])
+            profile_valid = profile_form.is_valid()
+
+        if ownership_valid and form_valid and related_valid and profile_valid:
             profile_data, related_data = adapter.prepare_write_data(
-                profile_form=profile_form, forms=related_forms[selected]
+                profile_form=profile_form, forms=related_forms[form.cleaned_data["resource_type"]]
             )
             self.object = save_card_with_profile(
                 form,
