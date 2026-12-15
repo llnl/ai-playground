@@ -16,6 +16,7 @@
 - Removed edit/delete buttons from list view
 - Updated shared card metadata, validation, permissions, and admin support
 - Centralized card profile persistence and management authorization across HTML and API flows
+- Refactored card writes and type-specific registration handling into reusable adapters
 - Updated directory and detail pages to present shared and type-specific metadata
 
 ### Fixed

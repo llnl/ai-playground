@@ -16,7 +16,13 @@ from .profiles import (
     iter_profile_definitions,
     iter_profile_relations,
 )
+from .registration_adapters import (
+    MCPServerRegistrationAdapter,
+    StandardRegistrationAdapter,
+    get_registration_adapter,
+)
 from .services import create_card_with_profile, update_card_with_profile
+from .write_adapters import StandardProfileWriteAdapter, get_card_write_adapter
 
 ############################################
 # Backend contract tests for catalog cards #
@@ -376,6 +382,20 @@ class CardPersistenceServiceTests(TestCase):
         self.assertEqual(card.mcp_server_profile.tools, tools)
 
 
+class CardAdapterRegistryTests(TestCase):
+    """Verify behavior-preserving write and HTML adapter dispatch."""
+
+    def test_all_existing_types_use_standard_write_adapter(self):
+        """Use generic persistence for all current profile-backed types."""
+        for resource_type in Cards.ResourceType.values:
+            self.assertIsInstance(get_card_write_adapter(resource_type), StandardProfileWriteAdapter)
+
+    def test_mcp_uses_specialized_registration_adapter(self):
+        """Keep MCP tool formset handling outside the registration view."""
+        self.assertIsInstance(get_registration_adapter(Cards.ResourceType.MCP_SERVER), MCPServerRegistrationAdapter)
+        self.assertIsInstance(get_registration_adapter(Cards.ResourceType.AGENT), StandardRegistrationAdapter)
+
+
 class CardPermissionTests(TestCase):
     """Test owner, contact, staff, and unrelated-user permissions."""
 
@@ -424,6 +444,28 @@ class CardRegistrationUITests(TestCase):
         """Log in a user who can access registration pages."""
         self.user = get_user_model().objects.create_user("registrar", "registrar@example.org", "password")
         self.client.force_login(self.user)
+
+    @staticmethod
+    def invalid_type_payload(resource_type: str | None) -> dict[str, str]:
+        """Return otherwise-valid registration data with a malformed type."""
+        data = {
+            "name": "Malformed type submission",
+            "short_description": "Tests server-side resource type validation.",
+            "long_description": "A complete description for a request whose resource type is invalid.",
+            "domain": "Testing",
+            "status": Cards.Status.ACTIVE,
+            "owners-TOTAL_FORMS": "1",
+            "owners-INITIAL_FORMS": "0",
+            "owners-MIN_NUM_FORMS": "1",
+            "owners-MAX_NUM_FORMS": "1000",
+            "owners-0-owner_name": "Applied AI Team",
+            "owners-0-owner_type": "team",
+            "owners-0-contact_emails": "ai@example.org",
+            "owners-0-institutions": "Example Laboratory",
+        }
+        if resource_type is not None:
+            data["resource_type"] = resource_type
+        return data
 
     def test_create_page_renders_all_progressively_enhanced_profile_sections(self):
         """Keep every type available for no-JavaScript submission and browser switching."""
@@ -490,6 +532,39 @@ class CardRegistrationUITests(TestCase):
         self.assertContains(response, "invalid-email is not a valid email address")
         self.assertContains(response, "Validate research inputs")
         self.assertFalse(Cards.objects.exists())
+
+    def test_create_rejects_missing_and_unknown_resource_types(self):
+        """Render field errors instead of dispatching malformed type values."""
+        for resource_type in (None, "", "unknown"):
+            with self.subTest(resource_type=resource_type):
+                response = self.client.post(
+                    reverse("cards:card_create"),
+                    self.invalid_type_payload(resource_type),
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("resource_type", response.context["form"].errors)
+                self.assertFalse(Cards.objects.filter(name="Malformed type submission").exists())
+
+    def test_update_rejects_missing_and_unknown_resource_types(self):
+        """Leave an existing card unchanged when its submitted type is invalid."""
+        card = Cards.objects.create(
+            owner=self.user,
+            **card_data(Cards.ResourceType.AGENT),
+        )
+        AgentProfile.objects.create(card=card, primary_purpose="Original purpose")
+        original_name = card.name
+        for resource_type in (None, "", "unknown"):
+            with self.subTest(resource_type=resource_type):
+                response = self.client.post(
+                    reverse("cards:card_update", args=[card.pk]),
+                    self.invalid_type_payload(resource_type),
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("resource_type", response.context["form"].errors)
+                card.refresh_from_db()
+                self.assertEqual(card.name, original_name)
+                self.assertEqual(card.resource_type, Cards.ResourceType.AGENT)
+                self.assertEqual(card.agent_profile.primary_purpose, "Original purpose")
 
     def test_mcp_registration_saves_structured_tool_formset(self):
         """Persist indexed tool name and description fields as JSON objects."""

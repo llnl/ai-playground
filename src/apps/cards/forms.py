@@ -14,7 +14,8 @@ from django.forms import formset_factory
 from django.forms.formsets import BaseFormSet
 
 from .models import AgentProfile, Cards, MCPServerProfile, SkillProfile
-from .services import create_card_with_profile, update_card_with_profile
+from .profiles import get_profile_relation
+from .write_adapters import get_card_write_adapter
 
 
 class OwnershipContact(TypedDict):
@@ -571,7 +572,13 @@ PROFILE_FORMS = {
 }
 
 
-def save_card_with_profile(card_form: CardForm, profile_form: ProfileForm, owner: Any | None = None) -> Cards:
+def save_card_with_profile(
+    card_form: CardForm,
+    profile_form: ProfileForm,
+    owner: Any | None = None,
+    profile_data: dict[str, Any] | None = None,
+    related_data: dict[str, Any] | None = None,
+) -> Cards:
     """Save shared metadata and exactly one matching profile atomically.
 
     The helper supports both creation and update. When an update changes the
@@ -586,6 +593,9 @@ def save_card_with_profile(card_form: CardForm, profile_form: ProfileForm, owner
             ``card_form``.
         owner: Optional authenticated Django user to assign on creation. When
             omitted, an existing card's owner remains unchanged.
+        profile_data: Prepared model-ready profile values, or ``None`` to use
+            the profile form's cleaned values.
+        related_data: Prepared aggregate relationships, or an empty mapping.
 
     Returns:
         The saved card with its matching profile persisted.
@@ -602,22 +612,21 @@ def save_card_with_profile(card_form: CardForm, profile_form: ProfileForm, owner
     # the validated instance into interface-neutral service values.
     prepared_card = card_form.save(commit=False)
     card_data = {field: getattr(prepared_card, field) for field in card_form._meta.fields}
-    profile_data = dict(profile_form.cleaned_data)
-    # MCP tools are managed by a separate formset and attached to the form's
-    # model instance by the view before this adapter is called.
-    if isinstance(profile_form.instance, MCPServerProfile):
-        profile_data["tools"] = profile_form.instance.tools
+    profile_data = dict(profile_form.cleaned_data) if profile_data is None else profile_data
+    profiles = {get_profile_relation(profile_form.expected_resource_type): profile_data}
+    related_data = related_data or {}
+    adapter = get_card_write_adapter(card_data["resource_type"])
 
     if card_form.instance.pk:
-        return update_card_with_profile(
+        return adapter.update(
             card=card_form.instance,
             card_data=card_data,
-            profile_data=profile_data,
-            profile_resource_type=profile_form.expected_resource_type,
+            profiles=profiles,
+            related_data=related_data,
         )
-    return create_card_with_profile(
+    return adapter.create(
         card_data=card_data,
-        profile_data=profile_data,
-        profile_resource_type=profile_form.expected_resource_type,
+        profiles=profiles,
+        related_data=related_data,
         owner=owner,
     )
