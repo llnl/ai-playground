@@ -31,6 +31,17 @@ class RegistrationWizardTests(TestCase):
         self.assertNotContains(response, "Add an optional logo")
         self.assertContains(response, "Registration progress")
 
+    def test_anonymous_entry_redirects_to_login(self) -> None:
+        """Require authentication before loading a registration draft."""
+        self.client.logout()
+        create_url = reverse("cards:card_create")
+        response = self.client.get(create_url)
+        self.assertRedirects(
+            response,
+            f"{reverse('login')}?next={create_url}",
+            fetch_redirect_response=False,
+        )
+
     def test_resource_definitions_centralize_profile_presentation(self) -> None:
         """Declare each type's prefix, details partial, and review groups together."""
         expected = {
@@ -294,3 +305,57 @@ class RegistrationWizardTests(TestCase):
         self.assertRedirects(response, card.get_absolute_url())
         self.assertTrue(card.has_type_profile())
         self.assertFalse(RegistrationDraft.objects.filter(owner=self.user).exists())
+
+    def test_mcp_tools_and_repeatable_metadata_survive_complete_wizard(self) -> None:
+        """Persist structured tools and line-based metadata at confirmation."""
+
+        def step_url(step: str) -> str:
+            return reverse("cards:registration_step", kwargs={"step": step})
+
+        self.client.post(
+            step_url("basic"),
+            {
+                "name": "Simulation MCP",
+                "short_description": "Runs simulations.",
+                "long_description": "Runs simulations from validated input files.",
+                "resource_type": Cards.ResourceType.MCP_SERVER,
+            },
+        )
+        response = self.client.post(
+            step_url("details"),
+            {
+                "mcp-endpoint_url": "https://example.org/mcp",
+                "tools-TOTAL_FORMS": "1",
+                "tools-INITIAL_FORMS": "0",
+                "tools-MIN_NUM_FORMS": "0",
+                "tools-MAX_NUM_FORMS": "1000",
+                "tools-0-name": "run_simulation",
+                "tools-0-description": "Runs a simulation from an input file",
+            },
+        )
+        self.assertRedirects(response, step_url("ownership"))
+        self.client.post(
+            step_url("ownership"),
+            {
+                "owners-TOTAL_FORMS": "1",
+                "owners-INITIAL_FORMS": "0",
+                "owners-MIN_NUM_FORMS": "1",
+                "owners-MAX_NUM_FORMS": "1000",
+                "owners-0-owner_name": "Applied AI Team",
+                "owners-0-owner_type": "team",
+                "owners-0-contact_emails": "ai@example.org\nlead@example.org",
+                "owners-0-institutions": "Example Laboratory",
+            },
+        )
+        self.client.post(
+            step_url("version"),
+            {"status": Cards.Status.ACTIVE, "domain": "Scientific computing", "tags": "simulation\nautomation"},
+        )
+        self.client.post(reverse("cards:registration_review"), {"confirm": "create"})
+        card = Cards.objects.get(name="Simulation MCP")
+        self.assertEqual(card.tags, ["simulation", "automation"])
+        self.assertEqual(card.ownership_contacts[0]["contact_emails"], ["ai@example.org", "lead@example.org"])
+        self.assertEqual(
+            card.mcp_server_profile.tools,
+            [{"name": "run_simulation", "description": "Runs a simulation from an input file"}],
+        )

@@ -43,6 +43,8 @@ class RegistrationWizardView(LoginRequiredMixin, TemplateView):
         Returns:
             The normal step response or a redirect to an allowed wizard route.
         """
+        if not request.user.is_authenticated:
+            return self.handle_no_permission()
         self.step = kwargs["step"]
         self.draft = get_draft(request.user)
         if self.step not in STEP_SLUGS:
@@ -119,6 +121,8 @@ class RegistrationReviewView(LoginRequiredMixin, TemplateView):
 
     def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         """Redirect incomplete drafts to their earliest required section."""
+        if not request.user.is_authenticated:
+            return self.handle_no_permission()
         self.draft = get_draft(request.user)
         incomplete = earliest_incomplete_step(self.draft)
         if incomplete != "review":

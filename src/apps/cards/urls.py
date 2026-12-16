@@ -29,7 +29,6 @@ urlpatterns = [
     # /apps/cards/create/ Create a new card
     path("create/", RegistrationWizardView.as_view(), {"step": "basic"}, name="card_create"),
     path("create/wizard/", RegistrationWizardView.as_view(), {"step": "basic"}, name="registration_start"),
-    path("create/legacy/", views.CardCreateView.as_view(), name="legacy_card_create"),
     path("create/review/", RegistrationReviewView.as_view(), name="registration_review"),
     path("create/cancel/", RegistrationCancelView.as_view(), name="registration_cancel"),
     path("create/<str:step>/", RegistrationWizardView.as_view(), name="registration_step"),
