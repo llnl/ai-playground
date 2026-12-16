@@ -11,6 +11,8 @@
 {% block content %}
 <form class="form-card" method="post" novalidate>
     {% csrf_token %}
+    <input type="hidden" name="draft_id" value="{{ draft.pk }}">
+    <input type="hidden" name="draft_revision" value="{{ draft.revision }}">
     {% include "cards/registration/_navigation.html" %}
     {% if creation_error %}<div class="form-errors" role="alert">{{ creation_error }}</div>{% endif %}
     <div class="wizard-review-layout">

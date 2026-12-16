@@ -1,13 +1,19 @@
 """Tests for draft-backed card registration."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.db import close_old_connections
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 
+from . import registration_wizard
 from .models import Cards, RegistrationDraft
 from .registration_resources import get_registration_resource
 from .registration_steps import STEP_HANDLERS, get_step_handler
-from .registration_wizard import STEP_SLUGS
+from .registration_wizard import STEP_SLUGS, StaleDraftAction, get_draft, publish_draft
 
 
 class RegistrationWizardTests(TestCase):
@@ -17,6 +23,20 @@ class RegistrationWizardTests(TestCase):
         """Authenticate a registration user."""
         self.user = get_user_model().objects.create_user("wizard", "wizard@example.org", "password")
         self.client.force_login(self.user)
+
+    def draft_identity(self) -> dict[str, str]:
+        """Return hidden identity values for the user's current draft."""
+        draft = RegistrationDraft.objects.get(owner=self.user)
+        return {"draft_id": str(draft.pk), "draft_revision": str(draft.revision)}
+
+    def post_step(self, step: str, data: dict[str, str]):
+        """Submit a wizard step against the current draft revision."""
+        if not RegistrationDraft.objects.filter(owner=self.user).exists():
+            self.client.get(reverse("cards:card_create"))
+        return self.client.post(
+            reverse("cards:registration_step", kwargs={"step": step}),
+            {**data, **self.draft_identity()},
+        )
 
     def test_basic_step_requires_explicit_resource_type(self) -> None:
         """Do not default the first step to a resource type."""
@@ -68,8 +88,8 @@ class RegistrationWizardTests(TestCase):
 
     def test_basic_step_saves_draft_without_creating_card(self) -> None:
         """Persist validated section values only in the user draft."""
-        response = self.client.post(
-            reverse("cards:registration_step", kwargs={"step": "basic"}),
+        response = self.post_step(
+            "basic",
             {
                 "name": "Draft Agent",
                 "short_description": "A draft agent.",
@@ -269,8 +289,8 @@ class RegistrationWizardTests(TestCase):
         def step_url(step: str) -> str:
             return reverse("cards:registration_step", kwargs={"step": step})
 
-        self.client.post(
-            step_url("basic"),
+        self.post_step(
+            "basic",
             {
                 "name": "Review Agent",
                 "short_description": "Waits for confirmation.",
@@ -278,9 +298,9 @@ class RegistrationWizardTests(TestCase):
                 "resource_type": Cards.ResourceType.AGENT,
             },
         )
-        self.client.post(step_url("details"), {"agent-primary_purpose": "Test deferred creation"})
-        self.client.post(
-            step_url("ownership"),
+        self.post_step("details", {"agent-primary_purpose": "Test deferred creation"})
+        self.post_step(
+            "ownership",
             {
                 "owners-TOTAL_FORMS": "1",
                 "owners-INITIAL_FORMS": "0",
@@ -292,15 +312,18 @@ class RegistrationWizardTests(TestCase):
                 "owners-0-institutions": "Example Laboratory",
             },
         )
-        response = self.client.post(
-            step_url("version"),
+        response = self.post_step(
+            "version",
             {"status": Cards.Status.ACTIVE, "domain": "Testing", "tags": "wizard"},
         )
 
         self.assertRedirects(response, reverse("cards:registration_review"))
         self.assertFalse(Cards.objects.exists())
 
-        response = self.client.post(reverse("cards:registration_review"), {"confirm": "create"})
+        response = self.client.post(
+            reverse("cards:registration_review"),
+            {"confirm": "create", **self.draft_identity()},
+        )
         card = Cards.objects.get(name="Review Agent")
         self.assertRedirects(response, card.get_absolute_url())
         self.assertTrue(card.has_type_profile())
@@ -312,8 +335,8 @@ class RegistrationWizardTests(TestCase):
         def step_url(step: str) -> str:
             return reverse("cards:registration_step", kwargs={"step": step})
 
-        self.client.post(
-            step_url("basic"),
+        self.post_step(
+            "basic",
             {
                 "name": "Simulation MCP",
                 "short_description": "Runs simulations.",
@@ -321,8 +344,8 @@ class RegistrationWizardTests(TestCase):
                 "resource_type": Cards.ResourceType.MCP_SERVER,
             },
         )
-        response = self.client.post(
-            step_url("details"),
+        response = self.post_step(
+            "details",
             {
                 "mcp-endpoint_url": "https://example.org/mcp",
                 "tools-TOTAL_FORMS": "1",
@@ -334,8 +357,8 @@ class RegistrationWizardTests(TestCase):
             },
         )
         self.assertRedirects(response, step_url("ownership"))
-        self.client.post(
-            step_url("ownership"),
+        self.post_step(
+            "ownership",
             {
                 "owners-TOTAL_FORMS": "1",
                 "owners-INITIAL_FORMS": "0",
@@ -347,11 +370,14 @@ class RegistrationWizardTests(TestCase):
                 "owners-0-institutions": "Example Laboratory",
             },
         )
-        self.client.post(
-            step_url("version"),
+        self.post_step(
+            "version",
             {"status": Cards.Status.ACTIVE, "domain": "Scientific computing", "tags": "simulation\nautomation"},
         )
-        self.client.post(reverse("cards:registration_review"), {"confirm": "create"})
+        self.client.post(
+            reverse("cards:registration_review"),
+            {"confirm": "create", **self.draft_identity()},
+        )
         card = Cards.objects.get(name="Simulation MCP")
         self.assertEqual(card.tags, ["simulation", "automation"])
         self.assertEqual(card.ownership_contacts[0]["contact_emails"], ["ai@example.org", "lead@example.org"])
@@ -359,3 +385,311 @@ class RegistrationWizardTests(TestCase):
             card.mcp_server_profile.tools,
             [{"name": "run_simulation", "description": "Runs a simulation from an input file"}],
         )
+
+    def test_step_save_increments_revision_and_rejects_stale_submission(self) -> None:
+        """Do not let an older browser tab overwrite a newer step save."""
+        self.client.get(reverse("cards:card_create"))
+        stale_identity = self.draft_identity()
+        first = self.post_step(
+            "basic",
+            {
+                "name": "Current name",
+                "short_description": "The current description.",
+                "long_description": "The current long description for this registration.",
+                "resource_type": Cards.ResourceType.AGENT,
+            },
+        )
+        self.assertEqual(first.status_code, 302)
+        draft = RegistrationDraft.objects.get(owner=self.user)
+        self.assertEqual(draft.revision, 1)
+
+        stale = self.client.post(
+            reverse("cards:registration_step", kwargs={"step": "basic"}),
+            {
+                **stale_identity,
+                "name": "Stale name",
+                "short_description": "A stale description.",
+                "long_description": "A stale long description for this registration.",
+                "resource_type": Cards.ResourceType.SKILL,
+            },
+        )
+        self.assertEqual(stale.status_code, 409)
+        draft.refresh_from_db()
+        self.assertEqual(draft.basic_data["name"], "Current name")
+        self.assertEqual(draft.resource_type, Cards.ResourceType.AGENT)
+        self.assertEqual(draft.revision, 1)
+
+    def test_invalid_stale_step_does_not_rebind_to_current_revision(self) -> None:
+        """Reject stale input before validation can render it with a new token."""
+        self.client.get(reverse("cards:card_create"))
+        stale_identity = self.draft_identity()
+        current = RegistrationDraft.objects.get(owner=self.user)
+        current.revision += 1
+        current.save(update_fields=["revision", "updated_at"])
+
+        response = self.client.post(
+            reverse("cards:registration_step", kwargs={"step": "basic"}),
+            {**stale_identity, "name": "Invalid stale input"},
+        )
+
+        self.assertEqual(response.status_code, 409)
+        current.refresh_from_db()
+        self.assertEqual(current.basic_data, {})
+        self.assertEqual(current.revision, 1)
+
+    def test_expired_step_post_is_rejected_before_validation(self) -> None:
+        """Do not render obsolete controls for an expired submitted snapshot."""
+        draft = get_draft(self.user)
+        RegistrationDraft.objects.filter(pk=draft.pk).update(expires_at="2000-01-01T00:00:00Z")
+
+        response = self.client.post(
+            reverse("cards:registration_step", kwargs={"step": "basic"}),
+            {
+                "draft_id": str(draft.pk),
+                "draft_revision": str(draft.revision),
+                "name": "Expired input",
+            },
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(RegistrationDraft.objects.get(pk=draft.pk).basic_data, {})
+
+    def test_stale_cancel_does_not_delete_replacement_draft(self) -> None:
+        """Bind cancellation to the draft that rendered the Cancel control."""
+        old = get_draft(self.user)
+        stale_identity = {"draft_id": str(old.pk), "draft_revision": str(old.revision)}
+        old.delete()
+        replacement = get_draft(self.user)
+
+        response = self.client.post(reverse("cards:registration_cancel"), stale_identity)
+
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(RegistrationDraft.objects.filter(pk=replacement.pk, owner=self.user).exists())
+
+    def test_stale_review_does_not_publish_replacement_draft(self) -> None:
+        """Never publish a replacement draft from an older Review page."""
+        old = self.create_complete_agent_draft(name="Old review")
+        stale_identity = {"draft_id": str(old.pk), "draft_revision": str(old.revision)}
+        old.delete()
+        replacement = self.create_complete_agent_draft(name="Replacement review")
+
+        response = self.client.post(
+            reverse("cards:registration_review"),
+            {"confirm": "create", **stale_identity},
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(Cards.objects.exists())
+        self.assertTrue(RegistrationDraft.objects.filter(pk=replacement.pk).exists())
+
+    def test_publication_rolls_back_when_draft_consumption_fails(self) -> None:
+        """Keep draft and catalog writes consistent when consumption raises."""
+        draft = self.create_complete_agent_draft(name="Rollback Agent")
+
+        with patch.object(RegistrationDraft, "delete", side_effect=RuntimeError("delete failed")):
+            with self.assertRaises(RuntimeError):
+                publish_draft(
+                    owner_id=self.user.pk,
+                    draft_id=draft.pk,
+                    expected_revision=draft.revision,
+                )
+
+        self.assertFalse(Cards.objects.exists())
+        self.assertTrue(RegistrationDraft.objects.filter(pk=draft.pk).exists())
+
+    def test_expired_review_post_does_not_publish(self) -> None:
+        """Reject direct confirmation of a draft that expired after rendering."""
+        draft = self.create_complete_agent_draft(name="Expired Agent")
+        RegistrationDraft.objects.filter(pk=draft.pk).update(expires_at="2000-01-01T00:00:00Z")
+
+        response = self.client.post(
+            reverse("cards:registration_review"),
+            {
+                "confirm": "create",
+                "draft_id": str(draft.pk),
+                "draft_revision": str(draft.revision),
+            },
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(Cards.objects.exists())
+        self.assertTrue(RegistrationDraft.objects.filter(pk=draft.pk).exists())
+
+    def create_complete_agent_draft(self, *, name: str) -> RegistrationDraft:
+        """Create a valid draft ready for atomic publication tests."""
+        return RegistrationDraft.objects.create(
+            owner=self.user,
+            expires_at="2099-01-01T00:00:00Z",
+            resource_type=Cards.ResourceType.AGENT,
+            basic_data={
+                "name": name,
+                "short_description": "A complete draft.",
+                "long_description": "A complete draft used to test publication behavior.",
+            },
+            profile_data={"primary_purpose": "Test publication"},
+            ownership_data=[
+                {
+                    "owner_name": "Wizard Team",
+                    "owner_type": "team",
+                    "contact_emails": ["wizard@example.org"],
+                    "institutions": ["Example Laboratory"],
+                }
+            ],
+            version_data={"status": Cards.Status.ACTIVE},
+            discovery_data={"domain": "Testing", "tags": ["wizard"]},
+            completed_steps=["basic", "details", "ownership", "version"],
+        )
+
+
+class RegistrationDraftConcurrencyTests(TransactionTestCase):
+    """Exercise PostgreSQL draft locks through independent connections.
+
+    ``TestCase`` wraps a test in a transaction that worker threads cannot
+    share. ``TransactionTestCase`` lets each worker establish its own database
+    connection and transaction, which is required to observe row locking,
+    blocking, and lock compatibility rather than merely sequential behavior.
+    """
+
+    reset_sequences = True
+
+    def setUp(self) -> None:
+        """Create an owner and one publishable draft."""
+        self.user = get_user_model().objects.create_user("concurrent", "concurrent@example.org", "password")
+        self.draft = RegistrationDraft.objects.create(
+            owner=self.user,
+            expires_at="2099-01-01T00:00:00Z",
+            resource_type=Cards.ResourceType.AGENT,
+            basic_data={
+                "name": "Concurrent Agent",
+                "short_description": "Published once.",
+                "long_description": "A complete draft used for a concurrent confirmation test.",
+            },
+            profile_data={"primary_purpose": "Test locking"},
+            ownership_data=[
+                {
+                    "owner_name": "Concurrency Team",
+                    "owner_type": "team",
+                    "contact_emails": ["concurrent@example.org"],
+                    "institutions": [],
+                }
+            ],
+            version_data={"status": Cards.Status.ACTIVE},
+            discovery_data={"domain": "Testing", "tags": []},
+            completed_steps=["basic", "details", "ownership", "version"],
+        )
+
+    def test_concurrent_confirmation_creates_exactly_one_card(self) -> None:
+        """Serialize competing confirmations and consume the draft once.
+
+        The barrier releases two independent connections together. One request
+        obtains the draft lock and publishes; after it deletes and commits, the
+        waiting request finds no matching snapshot and reports it as stale.
+        """
+        barrier = Barrier(2)
+
+        def confirm() -> str:
+            close_old_connections()
+            barrier.wait(timeout=10)
+            try:
+                publish_draft(
+                    owner_id=self.user.pk,
+                    draft_id=self.draft.pk,
+                    expected_revision=self.draft.revision,
+                )
+            except StaleDraftAction:
+                return "stale"
+            finally:
+                close_old_connections()
+            return "created"
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(executor.map(lambda _: confirm(), range(2)))
+
+        self.assertCountEqual(outcomes, ["created", "stale"])
+        self.assertEqual(Cards.objects.filter(name="Concurrent Agent").count(), 1)
+        self.assertFalse(RegistrationDraft.objects.filter(pk=self.draft.pk).exists())
+
+    def test_concurrent_first_open_returns_one_draft(self) -> None:
+        """Serialize first visits when no draft row exists to lock.
+
+        Both workers start after the existing fixture draft is removed. The
+        owner-row lock in ``get_draft`` must make the second worker observe and
+        return the row created by the first instead of violating the one-to-one
+        owner constraint.
+        """
+        self.draft.delete()
+        barrier = Barrier(2)
+
+        def acquire() -> int:
+            close_old_connections()
+            user = get_user_model().objects.get(pk=self.user.pk)
+            barrier.wait(timeout=10)
+            try:
+                return get_draft(user).pk
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            draft_ids = list(executor.map(lambda _: acquire(), range(2)))
+
+        self.assertEqual(draft_ids[0], draft_ids[1])
+        self.assertEqual(RegistrationDraft.objects.filter(owner=self.user).count(), 1)
+
+    def test_open_during_publication_completes_without_deadlock(self) -> None:
+        """Prove owner acquisition and publication use compatible lock modes.
+
+        Publication is paused after obtaining the draft lock. The opener then
+        obtains the owner's ``NO KEY UPDATE`` lock and blocks on that draft.
+        Publication must still be able to create a card whose owner foreign key
+        takes a key-share lock. If acquisition used a stronger owner lock, each
+        transaction would wait for the other and this bounded test would fail.
+        """
+        publish_has_draft_lock = Event()
+        open_has_owner_lock = Event()
+        allow_publish = Event()
+        original_create = registration_wizard.create_card_from_draft
+        original_owner_lock = registration_wizard._lock_draft_owner
+
+        def paused_create(draft: RegistrationDraft) -> Cards:
+            publish_has_draft_lock.set()
+            self.assertTrue(allow_publish.wait(timeout=10))
+            return original_create(draft)
+
+        def observed_owner_lock(user) -> None:
+            original_owner_lock(user)
+            open_has_owner_lock.set()
+
+        def publish() -> int:
+            close_old_connections()
+            try:
+                with patch.object(registration_wizard, "create_card_from_draft", side_effect=paused_create):
+                    return publish_draft(
+                        owner_id=self.user.pk,
+                        draft_id=self.draft.pk,
+                        expected_revision=self.draft.revision,
+                    ).pk
+            finally:
+                close_old_connections()
+
+        def open_draft() -> int:
+            close_old_connections()
+            try:
+                user = get_user_model().objects.get(pk=self.user.pk)
+                with patch.object(registration_wizard, "_lock_draft_owner", side_effect=observed_owner_lock):
+                    return get_draft(user).pk
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            publish_future = executor.submit(publish)
+            self.assertTrue(publish_has_draft_lock.wait(timeout=10))
+            open_future = executor.submit(open_draft)
+            owner_lock_acquired = open_has_owner_lock.wait(timeout=10)
+            allow_publish.set()
+            card_id = publish_future.result(timeout=10)
+            replacement_id = open_future.result(timeout=10)
+
+        self.assertTrue(owner_lock_acquired)
+        self.assertTrue(Cards.objects.filter(pk=card_id).exists())
+        self.assertNotEqual(replacement_id, self.draft.pk)
+        self.assertTrue(RegistrationDraft.objects.filter(pk=replacement_id, owner=self.user).exists())

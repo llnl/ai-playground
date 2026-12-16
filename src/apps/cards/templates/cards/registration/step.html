@@ -12,6 +12,8 @@ type.{% else %}Complete this section, then continue to review your resource.{% e
 {% block content %}
 <form class="form-card" method="post" enctype="multipart/form-data" novalidate>
     {% csrf_token %}
+    <input type="hidden" name="draft_id" value="{{ draft.pk }}">
+    <input type="hidden" name="draft_revision" value="{{ draft.revision }}">
     {% include "cards/registration/_navigation.html" %}
     <div class="registration-card wizard-card">
         <section class="form-section" aria-labelledby="step-heading">
@@ -62,6 +64,8 @@ type.{% else %}Complete this section, then continue to review your resource.{% e
 {% endif %}
 <form id="discard-registration-draft" method="post" action="{% url 'cards:registration_cancel' %}">
     {% csrf_token %}
+    <input type="hidden" name="draft_id" value="{{ draft.pk }}">
+    <input type="hidden" name="draft_revision" value="{{ draft.revision }}">
 </form>
 {% endblock %}
 

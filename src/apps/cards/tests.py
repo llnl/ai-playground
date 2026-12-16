@@ -8,7 +8,7 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from .forms import AgentProfileForm, CardForm, MCPServerProfileForm, SkillProfileForm, save_card_with_profile
-from .models import AgentProfile, Cards, MCPServerProfile, SkillProfile
+from .models import AgentProfile, Cards, MCPServerProfile, RegistrationDraft, SkillProfile
 from .profiles import (
     get_profile_definition,
     get_profile_model,
@@ -471,9 +471,15 @@ class CardUpdateUITests(TestCase):
         """Render field errors instead of dispatching malformed type values."""
         for resource_type in (None, "", "unknown"):
             with self.subTest(resource_type=resource_type):
+                self.client.get(reverse("cards:card_create"))
+                draft = RegistrationDraft.objects.get(owner=self.user)
                 response = self.client.post(
                     reverse("cards:card_create"),
-                    self.invalid_type_payload(resource_type),
+                    {
+                        **self.invalid_type_payload(resource_type),
+                        "draft_id": str(draft.pk),
+                        "draft_revision": str(draft.revision),
+                    },
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("resource_type", response.context["form"].errors)

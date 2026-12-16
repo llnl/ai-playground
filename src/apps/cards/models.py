@@ -288,6 +288,9 @@ class RegistrationDraft(models.Model):
         expires_at: Time after which the draft is considered abandoned.
         created_at: Time when the draft was first created.
         updated_at: Time when the draft row was most recently saved.
+        revision: Monotonic version incremented after each successful section
+            save. Forms submit it with the draft primary key so stale tabs can
+            be rejected before they overwrite, cancel, or publish newer state.
     """
 
     owner = models.OneToOneField(
@@ -313,6 +316,7 @@ class RegistrationDraft(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    revision = models.PositiveBigIntegerField(default=0)
     expires_at = models.DateTimeField()
 
     def __str__(self) -> str:
