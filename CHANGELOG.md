@@ -12,6 +12,7 @@
 - Registration and editing forms for shared, ownership, and type-specific metadata
 
 ### Changed
+- Replaced the legacy single-page resource registration form with the draft-backed registration wizard
 - Configure deployment hosts and debug mode through the environment
 - Removed edit/delete buttons from list view
 - Updated shared card metadata, validation, permissions, and admin support
