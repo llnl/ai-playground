@@ -1,0 +1,11 @@
+<div class="form-section__heading">
+    <h2 id="step-heading">{{ step_label }}</h2>
+    <p>Fields marked with * are required.</p>
+</div>
+{% if form.non_field_errors %}<div class="form-errors" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+<div class="version-documentation-grid">{% for field in form %}{% if field.name == "domain" %}<div
+        class="version-documentation-section-heading">
+        <h3>Discovery metadata</h3>
+        <p>Make the resource easier to discover in search and directory filters.</p>
+    </div>{% endif %}<div class="version-documentation-field version-documentation-field--{{ field.name }}">
+        {% include "cards/partials/form_field.html" with field=field %}</div>{% endfor %}</div>

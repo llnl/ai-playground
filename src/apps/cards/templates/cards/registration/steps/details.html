@@ -1,0 +1,12 @@
+<div class="form-section__heading">
+    <h2 id="step-heading">{{ step_label }}</h2>
+    <p>Fields marked with * are required.</p>
+</div>
+{% if form.non_field_errors %}<div class="form-errors" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+{% include details_template %}
+{% if related_formset %}
+<section class="mcp-details-group mcp-details-group--tools" aria-labelledby="mcp-tools-heading">
+    <h3 id="mcp-tools-heading">Tools</h3>
+    {% include "cards/partials/tool_formset.html" with tool_formset=related_formset %}
+</section>
+{% endif %}

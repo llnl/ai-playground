@@ -1,0 +1,36 @@
+<div class="mcp-details-groups">
+    <section class="mcp-details-group" aria-labelledby="mcp-connection-heading">
+        <h3 id="mcp-connection-heading">Connection</h3>
+        <fieldset class="mcp-connection-box" aria-describedby="mcp-connection-requirement">
+            <legend class="visually-hidden">Connection information</legend>
+            <div class="mcp-connection-notice" role="note"><span class="mcp-connection-notice__icon"
+                    aria-hidden="true">&#9888;</span>
+                <p id="mcp-connection-requirement"><strong>Provide either an endpoint URL or installation
+                        instructions.</strong> You may provide both.</p>
+            </div>
+            <div class="mcp-connection-fields">
+                {% include "cards/partials/form_field.html" with field=form.endpoint_url %}{% include "cards/partials/form_field.html" with field=form.installation_instructions %}
+            </div>
+        </fieldset>
+    </section>
+    <section class="mcp-details-group" aria-labelledby="mcp-implementation-heading">
+        <h3 id="mcp-implementation-heading">Implementation</h3>
+        <div class="mcp-details-grid">
+            <div>{% include "cards/partials/form_field.html" with field=form.protocol_version %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.transport %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.deployment_mode %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.authentication_method %}</div>
+        </div>
+    </section>
+    <section class="mcp-details-group" aria-labelledby="mcp-capabilities-heading">
+        <h3 id="mcp-capabilities-heading">Capabilities &amp; Requirements</h3>
+        <div class="mcp-details-grid">
+            <div class="mcp-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.runtime_requirements %}</div>
+            <div class="mcp-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.capabilities %}</div>
+            <div class="mcp-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.required_permissions %}</div>
+        </div>
+    </section>
+</div>

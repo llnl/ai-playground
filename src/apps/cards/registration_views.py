@@ -9,19 +9,9 @@ from django.shortcuts import redirect
 from django.views import View
 from django.views.generic import TemplateView
 
-from .forms import (
-    PROFILE_FORMS,
-    OwnershipFormSet,
-    RegistrationBasicForm,
-    RegistrationVersionDocumentationForm,
-    ToolFormSet,
-    ownership_contacts_from_formset,
-    ownership_initial,
-    tools_from_formset,
-    tools_initial,
-)
 from .models import Cards, RegistrationDraft
-from .registration_adapters import get_registration_adapter
+from .registration_resources import get_registration_resource
+from .registration_steps import StepControls, get_step_handler
 from .registration_wizard import (
     STEP_SLUGS,
     STEPS,
@@ -32,83 +22,6 @@ from .registration_wizard import (
     mark_complete,
     step_navigation,
 )
-
-SECTION_FORMS = {
-    "basic": RegistrationBasicForm,
-    "version": RegistrationVersionDocumentationForm,
-}
-
-PROFILE_REVIEW_GROUPS = {
-    Cards.ResourceType.AGENT: (
-        ("Overview", "overview", "overview", ("agent_type", "primary_model", "framework", "deployment_mode")),
-        ("Purpose & Interaction", "purpose", "standard", ("primary_purpose", "interface")),
-        ("Capabilities", "capabilities", "panels", ("supported_tasks", "inputs", "outputs")),
-        ("Integrations & Tool Dependencies", "integrations", "chips", ("tool_dependencies",)),
-        (
-            "Autonomy & Governance",
-            "governance",
-            "standard",
-            ("autonomy_level", "human_approval_requirements", "known_limitations"),
-        ),
-    ),
-    Cards.ResourceType.MCP_SERVER: (
-        ("Connection", "connection", "standard", ("endpoint_url", "installation_instructions")),
-        (
-            "Implementation",
-            "implementation",
-            "overview",
-            ("protocol_version", "transport", "deployment_mode", "authentication_method"),
-        ),
-        (
-            "Capabilities & Requirements",
-            "capabilities",
-            "panels",
-            ("runtime_requirements", "capabilities", "required_permissions"),
-        ),
-    ),
-    Cards.ResourceType.SKILL: (
-        ("Overview", "overview", "overview", ("skill_format", "activation_method")),
-        ("Purpose", "purpose", "standard", ("purpose",)),
-        (
-            "Activation & Compatibility",
-            "compatibility",
-            "panels",
-            ("trigger_phrases", "compatible_agents", "compatible_platforms", "required_context"),
-        ),
-        ("Inputs & Outputs", "io", "panels", ("inputs", "outputs")),
-        ("Dependencies", "dependencies", "chips", ("dependencies",)),
-        ("Constraints & Examples", "constraints", "panels", ("constraints", "examples")),
-    ),
-}
-
-
-def _profile_review_groups(draft: RegistrationDraft) -> list[dict[str, Any]]:
-    """Build type-specific, presentation-ready review groups."""
-    profile_form = PROFILE_FORMS[draft.resource_type]()
-    groups = []
-    for label, slug, layout, field_names in PROFILE_REVIEW_GROUPS[draft.resource_type]:
-        items = []
-        for name in field_names:
-            value = draft.profile_data.get(name)
-            if value in (None, "", []):
-                continue
-            field = profile_form.fields[name]
-            items.append(
-                {
-                    "name": name,
-                    "label": field.label or name.replace("_", " ").title(),
-                    "value": value,
-                    "is_list": isinstance(value, list),
-                    "is_prose": not isinstance(value, list) and field.widget.__class__.__name__ == "Textarea",
-                }
-            )
-        if items:
-            groups.append({"label": label, "slug": slug, "layout": layout, "items": items})
-
-    tools = draft.related_data.get("tools", [])
-    if draft.resource_type == Cards.ResourceType.MCP_SERVER and tools:
-        groups.append({"label": "Tools", "slug": "tools", "layout": "tools", "tools": tools, "items": []})
-    return groups
 
 
 class RegistrationWizardView(LoginRequiredMixin, TemplateView):
@@ -138,67 +51,30 @@ class RegistrationWizardView(LoginRequiredMixin, TemplateView):
             return redirect("cards:registration_review")
         if not can_visit(self.draft, self.step):
             return redirect("cards:registration_step", step=earliest_incomplete_step(self.draft))
+        self.handler = get_step_handler(self.step)
         return super().dispatch(request, *args, **kwargs)
-
-    def get_initial(self) -> dict[str, Any]:
-        """Return persisted values for the current section."""
-        return {
-            "basic": self.draft.basic_data,
-            "details": self.draft.profile_data,
-            "version": {**self.draft.version_data, **self.draft.discovery_data},
-        }.get(self.step, {})
-
-    def build_controls(self, *, bound: bool = False) -> tuple[Any, Any | None]:
-        """Construct controls for the current wizard section.
-
-        Basic and Publishing use focused forms, Ownership uses its formset, and
-        Details uses the selected profile form. MCP Details also returns a tool
-        formset as its related control.
-
-        Args:
-            bound: Bind controls to the current POST and files when ``True``;
-                otherwise initialize them from saved draft values.
-
-        Returns:
-            The section form or formset and an optional related formset.
-        """
-        data = self.request.POST if bound else None
-        if self.step in SECTION_FORMS:
-            kwargs: dict[str, Any] = {"data": data, "initial": self.get_initial()}
-            if self.step == "basic":
-                kwargs["files"] = self.request.FILES if bound else None
-            return SECTION_FORMS[self.step](**kwargs), None
-        if self.step == "ownership":
-            initial = ownership_initial(self.draft.ownership_data) or [{"owner_type": "team"}]
-            return OwnershipFormSet(data, initial=initial, prefix="owners"), None
-
-        form_class = PROFILE_FORMS[self.draft.resource_type]
-        adapter = get_registration_adapter(self.draft.resource_type)
-        form = form_class(data=data, initial=self.draft.profile_data, prefix=adapter.profile_prefix)
-        related = None
-        if self.draft.resource_type == Cards.ResourceType.MCP_SERVER:
-            related = ToolFormSet(
-                data,
-                initial=tools_initial(self.draft.related_data.get("tools", [])),
-                prefix="tools",
-            )
-        return form, related
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
         """Add current controls, navigation state, and headings."""
         context = super().get_context_data(**kwargs)
-        form, related_formset = kwargs.get("controls", self.build_controls())
+        controls = kwargs.get(
+            "controls",
+            self.handler.build_controls(request=self.request, draft=self.draft, bound=False),
+        )
         labels = {step.slug: step.label for step in STEPS}
         if self.step == "details" and self.draft.resource_type:
             labels["details"] = f"{self.draft.get_resource_type_display()} Details"
         context.update(
-            form=form,
-            related_formset=related_formset,
+            form=controls.form,
+            related_formset=controls.related_formset,
             draft=self.draft,
             step=self.step,
             step_label=labels[self.step],
             navigation=step_navigation(self.draft, self.step),
+            step_template=self.handler.template_name,
         )
+        if self.step == "details":
+            context["details_template"] = get_registration_resource(self.draft.resource_type).details_template
         return context
 
     def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
@@ -216,39 +92,11 @@ class RegistrationWizardView(LoginRequiredMixin, TemplateView):
         Returns:
             A rendered response with errors, or a redirect after a valid save.
         """
-        form, related = self.build_controls(bound=True)
-        valid = form.is_valid()
-        if related is not None:
-            valid = related.is_valid() and valid
-        if not valid:
-            return self.render_to_response(self.get_context_data(controls=(form, related)))
+        controls: StepControls = self.handler.build_controls(request=request, draft=self.draft, bound=True)
+        if not controls.is_valid():
+            return self.render_to_response(self.get_context_data(controls=controls))
 
-        if self.step == "basic":
-            old_type = self.draft.resource_type
-            new_type = form.cleaned_data["resource_type"]
-            self.draft.basic_data = {
-                key: value for key, value in form.cleaned_data.items() if key not in {"resource_type", "logo"}
-            }
-            if form.cleaned_data.get("logo"):
-                self.draft.logo = form.cleaned_data["logo"]
-            if old_type and old_type != new_type:
-                self.draft.profile_data = {}
-                self.draft.related_data = {}
-                self.draft.completed_steps = [slug for slug in self.draft.completed_steps if slug != "details"]
-            self.draft.resource_type = new_type
-        elif self.step == "details":
-            self.draft.profile_data = dict(form.cleaned_data)
-            self.draft.related_data = {"tools": tools_from_formset(related)} if related is not None else {}
-        elif self.step == "ownership":
-            self.draft.ownership_data = ownership_contacts_from_formset(form)
-        elif self.step == "version":
-            self.draft.version_data = {
-                key: value for key, value in form.cleaned_data.items() if key not in {"domain", "tags"}
-            }
-            self.draft.discovery_data = {
-                "domain": form.cleaned_data["domain"],
-                "tags": form.cleaned_data["tags"],
-            }
+        self.handler.save(draft=self.draft, controls=controls)
 
         mark_complete(self.draft, self.step)
         self.draft.save()
@@ -283,7 +131,7 @@ class RegistrationReviewView(LoginRequiredMixin, TemplateView):
         context.update(
             draft=self.draft,
             navigation=step_navigation(self.draft, "review"),
-            profile_review_groups=_profile_review_groups(self.draft),
+            profile_review_groups=get_registration_resource(self.draft.resource_type).build_review_groups(self.draft),
             status_label=dict(Cards.Status.choices).get(self.draft.version_data.get("status"), ""),
         )
         return context

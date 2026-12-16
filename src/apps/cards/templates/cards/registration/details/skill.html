@@ -1,0 +1,42 @@
+<div class="skill-details-groups">
+    <section class="skill-details-group" aria-labelledby="skill-overview-heading">
+        <h3 id="skill-overview-heading">Overview</h3>
+        <div class="skill-details-grid">
+            <div>{% include "cards/partials/form_field.html" with field=form.skill_format %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.activation_method %}</div>
+        </div>
+    </section>
+    <section class="skill-details-group" aria-labelledby="skill-purpose-heading">
+        <h3 id="skill-purpose-heading">Purpose</h3>
+        {% include "cards/partials/form_field.html" with field=form.purpose %}
+    </section>
+    <section class="skill-details-group" aria-labelledby="skill-compatibility-heading">
+        <h3 id="skill-compatibility-heading">Activation &amp; Compatibility</h3>
+        <div class="skill-details-grid">
+            <div class="skill-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.trigger_phrases %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.compatible_agents %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.compatible_platforms %}</div>
+            <div class="skill-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.required_context %}</div>
+        </div>
+    </section>
+    <section class="skill-details-group" aria-labelledby="skill-io-heading">
+        <h3 id="skill-io-heading">Inputs &amp; Outputs</h3>
+        <div class="skill-details-grid">
+            <div>{% include "cards/partials/form_field.html" with field=form.inputs %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.outputs %}</div>
+        </div>
+    </section>
+    <section class="skill-details-group" aria-labelledby="skill-dependencies-heading">
+        <h3 id="skill-dependencies-heading">Dependencies</h3>
+        {% include "cards/partials/form_field.html" with field=form.dependencies %}
+    </section>
+    <section class="skill-details-group" aria-labelledby="skill-constraints-heading">
+        <h3 id="skill-constraints-heading">Constraints &amp; Examples</h3>
+        <div class="skill-details-grid">
+            <div>{% include "cards/partials/form_field.html" with field=form.constraints %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.examples %}</div>
+        </div>
+    </section>
+</div>

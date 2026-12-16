@@ -1,0 +1,28 @@
+<div class="form-section__heading wizard-card__heading">
+    <h2 id="step-heading">What are you registering?</h2>
+    <p>No type is preselected. Your choice determines the resource details collected later.</p>
+</div>
+{% if form.non_field_errors %}<div class="form-errors" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+<fieldset class="resource-type-picker{% if form.resource_type.errors %} resource-type-picker--error{% endif %}">
+    <legend>Resource type <span aria-hidden="true">*</span></legend>
+    <div class="resource-type-grid">
+        {% for choice in form.resource_type %}<label class="resource-type-card">{{ choice.tag }}<span
+                class="resource-type-card__content"><strong>{{ choice.choice_label }}</strong><span>{% if choice.data.value == 'agent' %}Autonomous
+                    helper for specialized tasks{% elif choice.data.value == 'mcp_server' %}Connects assistants to data
+                    and services{% else %}Reusable instructions and
+                    capabilities{% endif %}</span></span></label>{% endfor %}
+        <span class="resource-type-card resource-type-card--disabled" aria-disabled="true"><span
+                class="resource-type-card__content"><strong>Marketplace</strong><span>Packaged solution made from
+                    multiple cards</span><small>Coming soon</small></span></span>
+    </div>
+    {% if form.resource_type.errors %}<div class="form-errors" role="alert">{{ form.resource_type.errors }}</div>
+    {% endif %}
+</fieldset>
+<div class="wizard-basic-fields">
+    <div>{% include "cards/partials/form_field.html" with field=form.name %}</div>
+    <div>{% include "cards/partials/form_field.html" with field=form.short_description %}</div>
+    <div class="wizard-basic-fields__wide">
+        {% include "cards/partials/form_field.html" with field=form.long_description %}</div>
+    <div class="wizard-logo wizard-basic-fields__wide">
+        {% include "cards/partials/form_field.html" with field=form.logo %}</div>
+</div>

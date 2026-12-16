@@ -5,6 +5,9 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .models import Cards, RegistrationDraft
+from .registration_resources import get_registration_resource
+from .registration_steps import STEP_HANDLERS, get_step_handler
+from .registration_wizard import STEP_SLUGS
 
 
 class RegistrationWizardTests(TestCase):
@@ -27,6 +30,25 @@ class RegistrationWizardTests(TestCase):
         self.assertContains(response, 'type="file"')
         self.assertNotContains(response, "Add an optional logo")
         self.assertContains(response, "Registration progress")
+
+    def test_resource_definitions_centralize_profile_presentation(self) -> None:
+        """Declare each type's prefix, details partial, and review groups together."""
+        expected = {
+            Cards.ResourceType.AGENT: ("agent", "cards/registration/details/agent.html"),
+            Cards.ResourceType.MCP_SERVER: ("mcp", "cards/registration/details/mcp_server.html"),
+            Cards.ResourceType.SKILL: ("skill", "cards/registration/details/skill.html"),
+        }
+        for resource_type, (prefix, template) in expected.items():
+            definition = get_registration_resource(resource_type)
+            self.assertEqual(definition.profile_prefix, prefix)
+            self.assertEqual(definition.details_template, template)
+            self.assertTrue(definition.review_groups)
+
+    def test_step_handlers_cover_every_non_review_step(self) -> None:
+        """Resolve all persisted wizard sections without view condition chains."""
+        self.assertEqual(set(STEP_HANDLERS), set(STEP_SLUGS) - {"review"})
+        for step in STEP_SLUGS[:-1]:
+            self.assertIsNotNone(get_step_handler(step))
 
     def test_direct_later_step_redirects_to_earliest_incomplete(self) -> None:
         """Prevent URL navigation from bypassing prerequisites."""
@@ -164,8 +186,12 @@ class RegistrationWizardTests(TestCase):
         )
         response = self.client.get(reverse("cards:registration_step", kwargs={"step": "details"}))
         basic_url = reverse("cards:registration_step", kwargs={"step": "basic"})
-        self.assertContains(response, f'href="{basic_url}" aria-label="Go back to Basic Information"')
-        self.assertContains(response, f'href="{basic_url}">← Back</a>')
+        self.assertContains(response, f'href="{basic_url}"')
+        self.assertContains(response, 'aria-label="Go back to Basic Information"')
+        self.assertInHTML(
+            f'<a class="button-link button-link--secondary" href="{basic_url}">← Back</a>',
+            response.content.decode(),
+        )
         self.assertNotContains(response, 'name="target_step" value="basic"')
 
     def test_agent_details_marks_primary_purpose_required(self) -> None:
@@ -195,7 +221,8 @@ class RegistrationWizardTests(TestCase):
         )
         response = self.client.get(reverse("cards:registration_step", kwargs={"step": "details"}))
         self.assertContains(response, "Connection information")
-        self.assertContains(response, "Provide either an endpoint URL or installation instructions")
+        self.assertContains(response, "Provide either an endpoint URL or installation")
+        self.assertContains(response, "instructions.</strong> You may provide both.")
         self.assertContains(response, "&#9888;")
         self.assertContains(response, 'class="mcp-connection-box"')
         self.assertContains(response, 'class="mcp-connection-notice"')
