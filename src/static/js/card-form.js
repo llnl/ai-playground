@@ -204,6 +204,8 @@
   const toolList = document.querySelector("[data-tool-list]");
   const toolTotalForms = document.querySelector("#id_tools-TOTAL_FORMS");
   const emptyToolForm = document.querySelector("#empty-tool-form");
+  const removeToolModal = document.querySelector("#remove-tool-modal");
+  let toolPendingRemoval = null;
 
   function updateToolRemoveButtons() {
     const visibleTools = [...(toolList?.querySelectorAll("[data-tool-form]:not([hidden])") || [])];
@@ -239,16 +241,36 @@
     const button = event.target.closest("[data-remove-tool]");
     if (!button) return;
     const tool = button.closest("[data-tool-form]");
-    if (!tool) return;
-    const deleteField = tool.querySelector('input[name$="-DELETE"]');
+    if (!tool || !removeToolModal) return;
+    toolPendingRemoval = tool;
+    const toolName = tool.querySelector('input[name$="-name"]')?.value.trim();
+    const toolNameDisplay = removeToolModal.querySelector("[data-remove-tool-name]");
+    if (toolNameDisplay) toolNameDisplay.textContent = toolName ? `“${toolName}”` : "This tool";
+    removeToolModal.showModal();
+  });
+
+  function removePendingTool() {
+    if (!toolPendingRemoval) return;
+    const deleteField = toolPendingRemoval.querySelector('input[name$="-DELETE"]');
     if (deleteField) {
       deleteField.checked = true;
-      tool.hidden = true;
+      toolPendingRemoval.hidden = true;
     } else {
-      tool.remove();
+      toolPendingRemoval.remove();
     }
+    toolPendingRemoval = null;
+    removeToolModal?.close();
     renumberTools();
     updateToolRemoveButtons();
+  }
+
+  removeToolModal?.querySelector("[data-confirm-remove-tool]")?.addEventListener("click", removePendingTool);
+  removeToolModal?.querySelector("[data-cancel-remove-tool]")?.addEventListener("click", () => {
+    toolPendingRemoval = null;
+    removeToolModal.close();
+  });
+  removeToolModal?.addEventListener("close", () => {
+    toolPendingRemoval = null;
   });
 
   renumberTools();

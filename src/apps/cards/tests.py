@@ -469,7 +469,7 @@ class CardRegistrationUITests(TestCase):
 
     def test_create_page_renders_all_progressively_enhanced_profile_sections(self):
         """Keep every type available for no-JavaScript submission and browser switching."""
-        response = self.client.get(reverse("cards:card_create"))
+        response = self.client.get(reverse("cards:legacy_card_create"))
         self.assertContains(response, 'data-profile-section="mcp_server"')
         self.assertContains(response, 'data-profile-section="agent"')
         self.assertContains(response, 'data-profile-section="skill"')
@@ -479,7 +479,7 @@ class CardRegistrationUITests(TestCase):
     def test_create_accepts_line_based_lists_and_ownership_controls(self):
         """Convert friendly controls to validated JSON metadata when saving."""
         response = self.client.post(
-            reverse("cards:card_create"),
+            reverse("cards:legacy_card_create"),
             {
                 "name": "Job agent",
                 "short_description": "Submits and monitors jobs.",
@@ -509,7 +509,7 @@ class CardRegistrationUITests(TestCase):
     def test_invalid_owner_redisplays_entered_profile_values(self):
         """Display field errors without dropping selected profile input."""
         response = self.client.post(
-            reverse("cards:card_create"),
+            reverse("cards:legacy_card_create"),
             {
                 "name": "Skill draft",
                 "short_description": "A draft skill.",
@@ -569,7 +569,7 @@ class CardRegistrationUITests(TestCase):
     def test_mcp_registration_saves_structured_tool_formset(self):
         """Persist indexed tool name and description fields as JSON objects."""
         response = self.client.post(
-            reverse("cards:card_create"),
+            reverse("cards:legacy_card_create"),
             {
                 "name": "Simulation MCP",
                 "short_description": "Runs simulations.",
@@ -604,7 +604,7 @@ class CardRegistrationUITests(TestCase):
     def test_mcp_tool_errors_are_attached_to_structured_fields(self):
         """Redisplay a missing tool description without creating a partial card."""
         response = self.client.post(
-            reverse("cards:card_create"),
+            reverse("cards:legacy_card_create"),
             {
                 "name": "Invalid MCP",
                 "short_description": "Runs simulations.",
