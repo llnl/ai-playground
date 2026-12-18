@@ -1,5 +1,4 @@
 <div class="profile-field profile-field--wide tool-formset" data-tool-formset>
-    <h3>Tools</h3>
     <p class="helptext">Add each tool with a name and description.</p>
     {{ tool_formset.management_form }}
     {% if tool_formset.non_form_errors %}
@@ -13,11 +12,11 @@
             {% include "cards/partials/form_field.html" with field=tool_form.name %}
             {% include "cards/partials/form_field.html" with field=tool_form.description %}
             <span class="owner-delete-field">{{ tool_form.DELETE }}</span>
-            <button type="button" class="repeatable-remove" data-remove-tool>Remove</button>
+            <button type="button" class="outline-button outline-button--danger" data-remove-tool>Remove tool</button>
         </fieldset>
         {% endfor %}
     </div>
-    <button type="button" class="repeatable-add" data-add-tool>+ Add another tool</button>
+    <button type="button" class="outline-button" data-add-tool>Add another tool</button>
 </div>
 
 <template id="empty-tool-form">
@@ -26,6 +25,15 @@
         {% include "cards/partials/form_field.html" with field=tool_formset.empty_form.name %}
         {% include "cards/partials/form_field.html" with field=tool_formset.empty_form.description %}
         <span class="owner-delete-field">{{ tool_formset.empty_form.DELETE }}</span>
-        <button type="button" class="repeatable-remove" data-remove-tool>Remove</button>
+        <button type="button" class="outline-button outline-button--danger" data-remove-tool>Remove tool</button>
     </fieldset>
 </template>
+
+<dialog id="remove-tool-modal" class="delete-modal owner-remove-modal" aria-labelledby="remove-tool-title">
+    <p id="remove-tool-title">Are you sure you want to remove this tool?</p>
+    <p class="delete-modal__card-name"><strong data-remove-tool-name></strong></p>
+    <div class="form-actions">
+        <button class="button-link button-link--danger" type="button" data-confirm-remove-tool>Yes, remove</button>
+        <button class="button-link button-link--secondary" type="button" data-cancel-remove-tool>Cancel</button>
+    </div>
+</dialog>

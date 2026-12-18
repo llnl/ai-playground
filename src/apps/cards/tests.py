@@ -8,7 +8,7 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from .forms import AgentProfileForm, CardForm, MCPServerProfileForm, SkillProfileForm, save_card_with_profile
-from .models import AgentProfile, Cards, MCPServerProfile, SkillProfile
+from .models import AgentProfile, Cards, MCPServerProfile, RegistrationDraft, SkillProfile
 from .profiles import (
     get_profile_definition,
     get_profile_model,
@@ -433,12 +433,12 @@ class CardPermissionTests(TestCase):
 
 
 #######################################################
-# Frontend contract tests for card registration forms #
+# Frontend contract tests for card update forms       #
 #######################################################
 
 
-class CardRegistrationUITests(TestCase):
-    """Test repeatable ownership controls and type-specific registration forms."""
+class CardUpdateUITests(TestCase):
+    """Test shared validation contracts retained by the card update form."""
 
     def setUp(self):
         """Log in a user who can access registration pages."""
@@ -467,79 +467,19 @@ class CardRegistrationUITests(TestCase):
             data["resource_type"] = resource_type
         return data
 
-    def test_create_page_renders_all_progressively_enhanced_profile_sections(self):
-        """Keep every type available for no-JavaScript submission and browser switching."""
-        response = self.client.get(reverse("cards:card_create"))
-        self.assertContains(response, 'data-profile-section="mcp_server"')
-        self.assertContains(response, 'data-profile-section="agent"')
-        self.assertContains(response, 'data-profile-section="skill"')
-        self.assertContains(response, 'name="owners-TOTAL_FORMS"')
-        self.assertNotContains(response, 'name="ownership_contacts"')
-
-    def test_create_accepts_line_based_lists_and_ownership_controls(self):
-        """Convert friendly controls to validated JSON metadata when saving."""
-        response = self.client.post(
-            reverse("cards:card_create"),
-            {
-                "name": "Job agent",
-                "short_description": "Submits and monitors jobs.",
-                "long_description": "Submits jobs, monitors progress, and summarizes failures.",
-                "resource_type": Cards.ResourceType.AGENT,
-                "domain": "Scientific computing",
-                "tags": "jobs\nautomation",
-                "status": Cards.Status.ACTIVE,
-                "agent-primary_purpose": "Manage scheduler jobs",
-                "agent-supported_tasks": "Submit jobs\nSummarize failures",
-                "owners-TOTAL_FORMS": "1",
-                "owners-INITIAL_FORMS": "0",
-                "owners-MIN_NUM_FORMS": "1",
-                "owners-MAX_NUM_FORMS": "1000",
-                "owners-0-owner_name": "Applied AI Team",
-                "owners-0-owner_type": "team",
-                "owners-0-contact_emails": "ai@example.org\nlead@example.org",
-                "owners-0-institutions": "Example Laboratory",
-            },
-        )
-        card = Cards.objects.get(name="Job agent")
-        self.assertRedirects(response, card.get_absolute_url())
-        self.assertEqual(card.tags, ["jobs", "automation"])
-        self.assertEqual(card.ownership_contacts[0]["contact_emails"], ["ai@example.org", "lead@example.org"])
-        self.assertEqual(card.agent_profile.supported_tasks, ["Submit jobs", "Summarize failures"])
-
-    def test_invalid_owner_redisplays_entered_profile_values(self):
-        """Display field errors without dropping selected profile input."""
-        response = self.client.post(
-            reverse("cards:card_create"),
-            {
-                "name": "Skill draft",
-                "short_description": "A draft skill.",
-                "long_description": "A detailed explanation of the draft skill.",
-                "resource_type": Cards.ResourceType.SKILL,
-                "domain": "Research",
-                "status": Cards.Status.ACTIVE,
-                "skill-purpose": "Validate research inputs",
-                "owners-TOTAL_FORMS": "1",
-                "owners-INITIAL_FORMS": "0",
-                "owners-MIN_NUM_FORMS": "1",
-                "owners-MAX_NUM_FORMS": "1000",
-                "owners-0-owner_name": "Research Team",
-                "owners-0-owner_type": "team",
-                "owners-0-contact_emails": "invalid-email",
-                "owners-0-institutions": "Example Laboratory",
-            },
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "invalid-email is not a valid email address")
-        self.assertContains(response, "Validate research inputs")
-        self.assertFalse(Cards.objects.exists())
-
     def test_create_rejects_missing_and_unknown_resource_types(self):
         """Render field errors instead of dispatching malformed type values."""
         for resource_type in (None, "", "unknown"):
             with self.subTest(resource_type=resource_type):
+                self.client.get(reverse("cards:card_create"))
+                draft = RegistrationDraft.objects.get(owner=self.user)
                 response = self.client.post(
                     reverse("cards:card_create"),
-                    self.invalid_type_payload(resource_type),
+                    {
+                        **self.invalid_type_payload(resource_type),
+                        "draft_id": str(draft.pk),
+                        "draft_revision": str(draft.revision),
+                    },
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("resource_type", response.context["form"].errors)
@@ -565,73 +505,6 @@ class CardRegistrationUITests(TestCase):
                 self.assertEqual(card.name, original_name)
                 self.assertEqual(card.resource_type, Cards.ResourceType.AGENT)
                 self.assertEqual(card.agent_profile.primary_purpose, "Original purpose")
-
-    def test_mcp_registration_saves_structured_tool_formset(self):
-        """Persist indexed tool name and description fields as JSON objects."""
-        response = self.client.post(
-            reverse("cards:card_create"),
-            {
-                "name": "Simulation MCP",
-                "short_description": "Runs simulations.",
-                "long_description": "Runs simulations from validated input files.",
-                "resource_type": Cards.ResourceType.MCP_SERVER,
-                "domain": "Scientific computing",
-                "status": Cards.Status.ACTIVE,
-                "mcp-endpoint_url": "https://example.org/mcp",
-                "tools-TOTAL_FORMS": "1",
-                "tools-INITIAL_FORMS": "0",
-                "tools-MIN_NUM_FORMS": "0",
-                "tools-MAX_NUM_FORMS": "1000",
-                "tools-0-name": "run_simulation",
-                "tools-0-description": "Runs a simulation from an input file",
-                "owners-TOTAL_FORMS": "1",
-                "owners-INITIAL_FORMS": "0",
-                "owners-MIN_NUM_FORMS": "1",
-                "owners-MAX_NUM_FORMS": "1000",
-                "owners-0-owner_name": "Applied AI Team",
-                "owners-0-owner_type": "team",
-                "owners-0-contact_emails": "ai@example.org",
-                "owners-0-institutions": "Example Laboratory",
-            },
-        )
-        card = Cards.objects.get(name="Simulation MCP")
-        self.assertRedirects(response, card.get_absolute_url())
-        self.assertEqual(
-            card.mcp_server_profile.tools,
-            [{"name": "run_simulation", "description": "Runs a simulation from an input file"}],
-        )
-
-    def test_mcp_tool_errors_are_attached_to_structured_fields(self):
-        """Redisplay a missing tool description without creating a partial card."""
-        response = self.client.post(
-            reverse("cards:card_create"),
-            {
-                "name": "Invalid MCP",
-                "short_description": "Runs simulations.",
-                "long_description": "Runs simulations from validated input files.",
-                "resource_type": Cards.ResourceType.MCP_SERVER,
-                "domain": "Scientific computing",
-                "status": Cards.Status.ACTIVE,
-                "mcp-endpoint_url": "https://example.org/mcp",
-                "tools-TOTAL_FORMS": "1",
-                "tools-INITIAL_FORMS": "0",
-                "tools-MIN_NUM_FORMS": "0",
-                "tools-MAX_NUM_FORMS": "1000",
-                "tools-0-name": "run_simulation",
-                "tools-0-description": "",
-                "owners-TOTAL_FORMS": "1",
-                "owners-INITIAL_FORMS": "0",
-                "owners-MIN_NUM_FORMS": "1",
-                "owners-MAX_NUM_FORMS": "1000",
-                "owners-0-owner_name": "Applied AI Team",
-                "owners-0-owner_type": "team",
-                "owners-0-contact_emails": "ai@example.org",
-                "owners-0-institutions": "Example Laboratory",
-            },
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "This field is required.")
-        self.assertFalse(Cards.objects.filter(name="Invalid MCP").exists())
 
     def test_logo_rejects_unsupported_file_extension(self):
         """Reject a logo format outside the documented allowlist."""

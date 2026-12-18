@@ -1,0 +1,44 @@
+<div class="agent-details-groups">
+    <section class="agent-details-group" aria-labelledby="agent-overview-heading">
+        <h3 id="agent-overview-heading">Overview</h3>
+        <div class="agent-details-grid">
+            <div>{% include "cards/partials/form_field.html" with field=form.agent_type %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.primary_model %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.framework %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.deployment_mode %}</div>
+        </div>
+    </section>
+    <section class="agent-details-group" aria-labelledby="agent-purpose-heading">
+        <h3 id="agent-purpose-heading">Purpose &amp; Interaction</h3>
+        <div class="agent-details-grid">
+            <div class="agent-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.primary_purpose %}</div>
+            <div class="agent-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.interface %}</div>
+        </div>
+    </section>
+    <section class="agent-details-group" aria-labelledby="agent-capabilities-heading">
+        <h3 id="agent-capabilities-heading">Capabilities</h3>
+        <div class="agent-details-grid">
+            <div class="agent-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.supported_tasks %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.inputs %}</div>
+            <div>{% include "cards/partials/form_field.html" with field=form.outputs %}</div>
+        </div>
+    </section>
+    <section class="agent-details-group" aria-labelledby="agent-integrations-heading">
+        <h3 id="agent-integrations-heading">Integrations &amp; Tool Dependencies</h3>
+        {% include "cards/partials/form_field.html" with field=form.tool_dependencies %}
+    </section>
+    <section class="agent-details-group" aria-labelledby="agent-governance-heading">
+        <h3 id="agent-governance-heading">Autonomy &amp; Governance</h3>
+        <div class="agent-details-grid">
+            <div class="agent-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.autonomy_level %}</div>
+            <div class="agent-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.human_approval_requirements %}</div>
+            <div class="agent-details-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.known_limitations %}</div>
+        </div>
+    </section>
+</div>

@@ -147,6 +147,81 @@ class OwnershipForm(forms.Form):
 OwnershipFormSet = formset_factory(OwnershipForm, extra=0, can_delete=True, min_num=1, validate_min=True)
 
 
+class RegistrationBasicForm(forms.ModelForm):
+    """Collect identity fields for the first registration wizard step."""
+
+    clear_logo = forms.BooleanField(
+        required=False,
+        label="Remove the saved logo",
+    )
+
+    class Meta:
+        """Limit the form to basic metadata."""
+
+        model = Cards
+        fields = ["name", "short_description", "long_description", "resource_type", "logo"]
+
+    def __init__(self, *args: Any, has_saved_logo: bool = False, **kwargs: Any) -> None:
+        """Require a type and expose logo removal only for a saved file."""
+        self.has_saved_logo = has_saved_logo
+        super().__init__(*args, **kwargs)
+        field_content = {
+            "name": ("Resource name", "Example: Experiment Analysis Assistant"),
+            "short_description": ("Short description", "A concise directory summary"),
+            "long_description": ("Long description", "Explain what this resource does and who it helps."),
+        }
+        for name, (label, placeholder) in field_content.items():
+            self.fields[name].label = label
+            self.fields[name].widget.attrs["placeholder"] = placeholder
+
+        resource_type_choices = [
+            (Cards.ResourceType.AGENT, Cards.ResourceType.AGENT.label),
+            (Cards.ResourceType.MCP_SERVER, Cards.ResourceType.MCP_SERVER.label),
+            (Cards.ResourceType.SKILL, Cards.ResourceType.SKILL.label),
+        ]
+        self.fields["resource_type"].choices = resource_type_choices
+        self.fields["resource_type"].initial = None
+        self.fields["resource_type"].widget = forms.RadioSelect(choices=resource_type_choices)
+        self.fields["logo"].help_text = "Optional. PNG, JPG, JPEG, or WebP; maximum size 5 MB."
+
+    def clean(self) -> dict[str, Any]:
+        """Reject contradictory logo replacement and removal requests."""
+        cleaned_data = super().clean()
+        if cleaned_data.get("clear_logo") and cleaned_data.get("logo"):
+            raise ValidationError("Choose a new logo or remove the saved logo, not both.")
+        if cleaned_data.get("clear_logo") and not self.has_saved_logo:
+            self.add_error("clear_logo", "There is no saved logo to remove.")
+        return cleaned_data
+
+
+class RegistrationVersionDocumentationForm(forms.ModelForm):
+    """Collect release, documentation, and discovery metadata together."""
+
+    tags = StringListField(help_text="Add focused terms that users might search for.")
+
+    class Meta:
+        """Limit the form to publishing and discovery metadata."""
+
+        model = Cards
+        fields = ["version", "license", "status", "documentation_url", "repository_url", "domain", "tags"]
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Reuse the examples and labels from the legacy registration form."""
+        super().__init__(*args, **kwargs)
+        field_content = {
+            "version": ("Current version", "Example: 1.4.2"),
+            "license": ("License", "Example: MIT or Apache-2.0"),
+            "documentation_url": ("Documentation URL", "https://documentation.example.org/resource"),
+            "repository_url": ("Repository URL", "https://git.example.org/project/repository"),
+            "domain": ("Primary domain", "Example: Scientific computing"),
+        }
+        for name, (label, placeholder) in field_content.items():
+            self.fields[name].label = label
+            self.fields[name].widget.attrs["placeholder"] = placeholder
+        self.fields["tags"].widget.attrs["placeholder"] = "Example: simulation automation"
+        self.fields["tags"].widget.attrs["data-repeatable"] = "tags"
+
+
 class ToolForm(forms.Form):
     """Collect one structured MCP tool.
 

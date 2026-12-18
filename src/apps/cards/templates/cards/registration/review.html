@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Review & Create | Register a Resource{% endblock %}
+{% block extra_styles %}
+<link rel="stylesheet" href="{% static 'css/components/registration-wizard.css' %}">{% endblock %}
+{% block page_eyebrow %}Final step{% endblock %}
+{% block page_title %}Review & Create{% endblock %}
+{% block page_description %}Review every section before creating the resource. Nothing has been saved yet.{% endblock %}
+
+{% block content %}
+<form class="form-card" method="post" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="draft_id" value="{{ draft.pk }}">
+    <input type="hidden" name="draft_revision" value="{{ draft.revision }}">
+    {% include "cards/registration/_navigation.html" %}
+    {% if creation_error %}<div class="form-errors" role="alert">{{ creation_error }}</div>{% endif %}
+    <div class="wizard-review-layout">
+        <div class="registration-card wizard-review">
+            <header class="wizard-review__header">
+                <div>
+                    <p class="wizard-review__type">{{ draft.get_resource_type_display }}</p>
+                    <h2>{{ draft.basic_data.name }}</h2>
+                    <p class="wizard-review__meta">
+                        {{ draft.discovery_data.domain }}
+                        {% if status_label %}<span aria-hidden="true">·</span> {{ status_label }}{% endif %}
+                        {% if draft.version_data.version %}<span aria-hidden="true">·</span>
+                        v{{ draft.version_data.version }}{% endif %}
+                    </p>
+                </div>
+                {% if draft.has_logo_file %}<img class="wizard-review__logo" src="{{ draft.logo.url }}"
+                    alt="">{% endif %}
+            </header>
+
+            <section class="wizard-review__section">
+                <div class="wizard-review__section-heading">
+                    <h3>Basic Information</h3>
+                    <button class="wizard-review__edit" type="submit" name="target_step" value="basic">Edit<span
+                            class="visually-hidden"> basic information</span></button>
+                </div>
+                <p class="wizard-review__lead">{{ draft.basic_data.short_description }}</p>
+                <p>{{ draft.basic_data.long_description }}</p>
+            </section>
+
+            <section class="wizard-review__section">
+                <div class="wizard-review__section-heading">
+                    <h3>{{ draft.get_resource_type_display }} Details</h3>
+                    <button class="wizard-review__edit" type="submit" name="target_step" value="details">Edit<span
+                            class="visually-hidden"> resource details</span></button>
+                </div>
+                <div class="wizard-review__detail-groups">
+                    {% for group in profile_review_groups %}
+                    <section
+                        class="wizard-review__detail-group wizard-review__detail-group--{{ group.layout }} wizard-review__detail-group--{{ group.slug }}">
+                        <h4>{{ group.label }}</h4>
+                        {% if group.layout == "tools" %}
+                        <div class="wizard-review__tool-grid">
+                            {% for tool in group.tools %}
+                            <article class="wizard-review__tool"><strong>{{ tool.name }}</strong>
+                                <p>{{ tool.description }}</p>
+                            </article>
+                            {% endfor %}
+                        </div>
+                        {% elif group.layout == "chips" %}
+                        <div class="wizard-review__detail-chips">
+                            {% for item in group.items %}{% for value in item.value %}<span>{{ value }}</span>{% endfor %}{% endfor %}
+                        </div>
+                        {% else %}
+                        <dl class="wizard-review__group-grid">
+                            {% for item in group.items %}
+                            <div
+                                class="wizard-review__group-item wizard-review__group-item--{{ item.name }}{% if item.is_list %} wizard-review__group-item--list{% endif %}{% if item.is_prose %} wizard-review__group-item--prose{% endif %}">
+                                <dt>{{ item.label }}</dt>
+                                <dd>
+                                    {% if item.is_list %}
+                                    <ul class="wizard-review__value-list">{% for value in item.value %}<li>{{ value }}
+                                        </li>{% endfor %}</ul>
+                                    {% else %}{{ item.value }}{% endif %}
+                                </dd>
+                            </div>
+                            {% endfor %}
+                        </dl>
+                        {% endif %}
+                    </section>
+                    {% empty %}<p>No additional details.</p>{% endfor %}
+                </div>
+            </section>
+
+            <section class="wizard-review__section">
+                <div class="wizard-review__section-heading">
+                    <h3>Ownership & Contacts</h3>
+                    <button class="wizard-review__edit" type="submit" name="target_step" value="ownership">Edit<span
+                            class="visually-hidden"> ownership</span></button>
+                </div>
+                <div class="wizard-review__owners">
+                    {% for owner in draft.ownership_data %}
+                    <article class="wizard-review__owner">
+                        <strong>{{ owner.owner_name }}</strong>
+                        <dl class="wizard-review__owner-data">
+                            <div>
+                                <dt>Owner type</dt>
+                                <dd><span class="wizard-review__owner-type">{{ owner.owner_type|title }}</span></dd>
+                            </div>
+                            <div>
+                                <dt>Emails</dt>
+                                <dd>
+                                    <ul class="wizard-review__contact-list">
+                                        {% for email in owner.contact_emails %}<li>{{ email }}</li>{% endfor %}
+                                    </ul>
+                                </dd>
+                            </div>
+                            <div>
+                                <dt>Institutions</dt>
+                                <dd>
+                                    {% if owner.institutions %}
+                                    <ul class="wizard-review__contact-list">
+                                        {% for institution in owner.institutions %}<li>{{ institution }}</li>
+                                        {% endfor %}
+                                    </ul>
+                                    {% else %}—{% endif %}
+                                </dd>
+                            </div>
+                        </dl>
+                    </article>
+                    {% endfor %}
+                </div>
+            </section>
+
+            <section class="wizard-review__section">
+                <div class="wizard-review__section-heading">
+                    <h3>Publishing Information</h3>
+                    <button class="wizard-review__edit" type="submit" name="target_step" value="version">Edit<span
+                            class="visually-hidden"> publishing information</span></button>
+                </div>
+                <div class="wizard-review__publishing-groups">
+                    <section class="wizard-review__publishing-group">
+                        <h4>Release</h4>
+                        <dl class="wizard-review__release-grid">
+                            <div>
+                                <dt>Status</dt>
+                                <dd><span class="wizard-review__status-badge"><span
+                                            aria-hidden="true"></span>{{ status_label|default:"Not specified" }}</span>
+                                </dd>
+                            </div>
+                            <div>
+                                <dt>Version</dt>
+                                <dd>{{ draft.version_data.version|default:"—" }}</dd>
+                            </div>
+                            <div>
+                                <dt>License</dt>
+                                <dd>{{ draft.version_data.license|default:"—" }}</dd>
+                            </div>
+                        </dl>
+                    </section>
+                    <section class="wizard-review__publishing-group">
+                        <h4>Resource Links</h4>
+                        <div class="wizard-review__resource-links">
+                            {% if draft.version_data.documentation_url %}<a
+                                href="{{ draft.version_data.documentation_url }}" class="wizard-review__resource-link"
+                                target="_blank" rel="noopener noreferrer"><span
+                                    class="wizard-review__resource-link-icon"
+                                    aria-hidden="true">↗</span><span><small>Documentation</small><strong>View
+                                        documentation</strong><span>{{ draft.version_data.documentation_url }}</span></span></a>{% else %}
+                            <div class="wizard-review__resource-link wizard-review__resource-link--empty"><span
+                                    class="wizard-review__resource-link-icon"
+                                    aria-hidden="true">↗</span><span><small>Documentation</small><strong>Not
+                                        provided</strong></span></div>{% endif %}
+                            {% if draft.version_data.repository_url %}<a href="{{ draft.version_data.repository_url }}"
+                                class="wizard-review__resource-link" target="_blank" rel="noopener noreferrer"><span
+                                    class="wizard-review__resource-link-icon"
+                                    aria-hidden="true">&lt;/&gt;</span><span><small>Repository</small><strong>View
+                                        source
+                                        repository</strong><span>{{ draft.version_data.repository_url }}</span></span></a>{% else %}
+                            <div class="wizard-review__resource-link wizard-review__resource-link--empty"><span
+                                    class="wizard-review__resource-link-icon"
+                                    aria-hidden="true">&lt;/&gt;</span><span><small>Repository</small><strong>Not
+                                        provided</strong></span></div>{% endif %}
+                        </div>
+                    </section>
+                    <section class="wizard-review__publishing-group">
+                        <h4>Discovery</h4>
+                        <div class="wizard-review__discovery">
+                            <div class="wizard-review__domain"><span>Primary
+                                    domain</span><strong>{{ draft.discovery_data.domain }}</strong></div>
+                            {% if draft.discovery_data.tags %}<div class="wizard-review__tag-group"><span
+                                    class="wizard-review__tag-label">Tags</span>
+                                <div class="wizard-review__tags">
+                                    {% for tag in draft.discovery_data.tags %}<span>{{ tag }}</span>{% endfor %}</div>
+                            </div>{% endif %}
+                        </div>
+                    </section>
+                </div>
+            </section>
+        </div>
+
+        <aside class="wizard-review-confirmation">
+            <span class="wizard-review-confirmation__icon" aria-hidden="true">✓</span>
+            <h2>Ready to create?</h2>
+            <p>This will publish the resource to the directory. You can update it later.</p>
+            <button type="submit" name="confirm" value="create">Create resource</button>
+            <button class="wizard-review-confirmation__back" type="submit" name="target_step" value="version">← Back to
+                publishing</button>
+        </aside>
+    </div>
+</form>
+{% endblock %}

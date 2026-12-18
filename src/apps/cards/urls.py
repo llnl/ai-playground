@@ -6,6 +6,7 @@ from django.shortcuts import redirect
 from django.urls import path, reverse
 
 from . import views
+from .registration_views import RegistrationCancelView, RegistrationReviewView, RegistrationWizardView
 
 app_name = "cards"
 
@@ -26,7 +27,11 @@ urlpatterns = [
     # ex: /cards/
     # path("", views.IndexView.as_view(), name="index"),
     # /apps/cards/create/ Create a new card
-    path("create/", views.CardCreateView.as_view(), name="card_create"),
+    path("create/", RegistrationWizardView.as_view(), {"step": "basic"}, name="card_create"),
+    path("create/wizard/", RegistrationWizardView.as_view(), {"step": "basic"}, name="registration_start"),
+    path("create/review/", RegistrationReviewView.as_view(), name="registration_review"),
+    path("create/cancel/", RegistrationCancelView.as_view(), name="registration_cancel"),
+    path("create/<str:step>/", RegistrationWizardView.as_view(), name="registration_step"),
     #
     # These URLs use the all/ view but pass in different search criteria
     #

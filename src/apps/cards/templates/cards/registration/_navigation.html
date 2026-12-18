@@ -1,0 +1,37 @@
+<nav class="wizard-progress" aria-label="Registration progress">
+    <ol>
+        {% for item in navigation %}
+        <li>
+            {% if item.current %}
+            <span class="wizard-step wizard-step--current" aria-current="step">
+                <span class="wizard-step__number">{{ forloop.counter }}</span><span
+                    class="wizard-step__label">{{ item.navigation_label }}</span>
+            </span>
+            {% elif item.past %}
+            {% if item.slug == "review" %}
+            <a class="wizard-step" href="{% url 'cards:registration_review' %}" data-discard-unsaved
+                aria-label="Go back to {{ item.label }}">
+                {% else %}
+                <a class="wizard-step" href="{% url 'cards:registration_step' step=item.slug %}" data-discard-unsaved
+                    aria-label="Go back to {{ item.label }}">
+                    {% endif %}
+                    <span class="wizard-step__number">{{ forloop.counter }}</span><span
+                        class="wizard-step__label">{{ item.navigation_label }}</span>
+                </a>
+                {% elif item.available %}
+                <button class="wizard-step" type="submit" name="target_step" value="{{ item.slug }}"
+                    aria-label="Go to {{ item.label }}">
+                    <span class="wizard-step__number">{{ forloop.counter }}</span><span
+                        class="wizard-step__label">{{ item.navigation_label }}</span>
+                </button>
+                {% else %}
+                <span class="wizard-step wizard-step--disabled" aria-disabled="true">
+                    <span class="wizard-step__number">{{ forloop.counter }}</span><span
+                        class="wizard-step__label">{{ item.navigation_label }}</span>
+                    <span class="visually-hidden">Unavailable until previous steps are complete.</span>
+                </span>
+                {% endif %}
+        </li>
+        {% endfor %}
+    </ol>
+</nav>

@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}{{ step_label }} | Register a Resource{% endblock %}
+{% block extra_styles %}
+<link rel="stylesheet" href="{% static 'css/components/registration-wizard.css' %}">{% endblock %}
+{% block page_eyebrow %}Register a resource{% endblock %}
+{% block page_title %}{{ step_label }}{% endblock %}
+{% block page_description %}{% if step == "basic" %}Start by describing the resource and choosing its
+type.{% else %}Complete this section, then continue to review your resource.{% endif %}{% endblock %}
+
+{% block content %}
+<form class="form-card" method="post" enctype="multipart/form-data" novalidate data-registration-step-form
+    data-has-unsaved-submission="{% if has_unsaved_submission %}true{% else %}false{% endif %}">
+    {% csrf_token %}
+    <input type="hidden" name="draft_id" value="{{ draft.pk }}">
+    <input type="hidden" name="draft_revision" value="{{ draft.revision }}">
+    {% include "cards/registration/_navigation.html" %}
+    <div class="registration-card wizard-card">
+        <section class="form-section" aria-labelledby="step-heading">
+            {% include step_template %}
+
+        </section>
+        <div class="wizard-card__actions">
+            {% if step == "basic" %}
+            <button class="wizard-cancel-button" type="submit" name="discard" value="1"
+                form="discard-registration-draft">Cancel</button>
+            {% elif step != "basic" %}
+            <a class="button-link button-link--secondary" data-discard-unsaved
+                href="{% if step == 'details' %}{% url 'cards:registration_step' step='basic' %}{% elif step == 'ownership' %}{% url 'cards:registration_step' step='details' %}{% else %}{% url 'cards:registration_step' step='ownership' %}{% endif %}">←
+                Back</a>
+            {% endif %}
+            <button type="submit">Continue <span aria-hidden="true">→</span></button>
+        </div>
+    </div>
+</form>
+<dialog id="discard-navigation-modal" class="delete-modal wizard-navigation-modal"
+    aria-labelledby="discard-navigation-title">
+    <h2 id="discard-navigation-title">Leave this step?</h2>
+    <p>Changes made since opening this page will not be saved. Previously saved details remain unless you choose a
+        different resource type on Basic.</p>
+    <p>Do you want to go back?</p>
+    <div class="form-actions">
+        <button class="button-link" type="button" data-cancel-discard-navigation>Stay on this
+            page</button>
+        <button class="button-link button-link--secondary" type="button" data-confirm-discard-navigation>Go
+            back</button>
+    </div>
+</dialog>
+{% if step == "ownership" %}
+<template id="empty-owner-form">
+    <fieldset class="owner-card" data-owner-form>
+        <legend>Owner <span data-owner-number></span></legend>
+        <div class="form-grid form-grid--two">
+            <div class="form-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.empty_form.owner_name %}</div>
+            {% include "cards/partials/form_field.html" with field=form.empty_form.owner_type %}
+            <div></div>
+            <div class="form-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.empty_form.contact_emails %}</div>
+            <div class="form-field--wide">
+                {% include "cards/partials/form_field.html" with field=form.empty_form.institutions %}</div>
+        </div>
+        <div class="owner-card__remove">
+            <span class="owner-delete-field">{{ form.empty_form.DELETE }}</span>
+            <button type="button" class="outline-button outline-button--danger" data-remove-owner>Remove owner</button>
+        </div>
+    </fieldset>
+</template>
+<dialog id="remove-owner-modal" class="delete-modal owner-remove-modal" aria-labelledby="remove-owner-title">
+    <p id="remove-owner-title">Are you sure you want to remove this owner?</p>
+    <p class="delete-modal__card-name"><strong data-remove-owner-name></strong></p>
+    <div class="form-actions">
+        <button class="button-link button-link--danger" type="button" data-confirm-remove-owner>Yes, remove</button>
+        <button class="button-link button-link--secondary" type="button" data-cancel-remove-owner>Cancel</button>
+    </div>
+</dialog>
+{% endif %}
+<form id="discard-registration-draft" method="post" action="{% url 'cards:registration_cancel' %}">
+    {% csrf_token %}
+    <input type="hidden" name="draft_id" value="{{ draft.pk }}">
+    <input type="hidden" name="draft_revision" value="{{ draft.revision }}">
+</form>
+{% endblock %}
+
+{% block extra_scripts %}<script src="{% static 'js/card-form.js' %}" defer></script>{% endblock %}

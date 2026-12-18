@@ -1,4 +1,11 @@
-"""Cards app views. It houses the card create, detail, update, delete, and search table views."""
+"""Render card detail, update, delete, and directory views.
+
+Card creation now uses the draft-backed registration wizard. Its step, review,
+and cancellation views live in :mod:`apps.cards.registration_views`, while
+wizard coordination and resource-specific behavior live in the neighboring
+``registration_wizard``, ``registration_steps``, and ``registration_resources``
+modules.
+"""
 
 import json
 from datetime import timedelta
@@ -28,27 +35,34 @@ from .models import CardMetrics, Cards
 from .registration_adapters import RegistrationForms, get_registration_adapter, iter_registration_adapters
 
 
-class CardRegistrationMixin:
-    """Coordinate shared, ownership, and type-specific registration forms.
+class CardUpdateView(LoginRequiredMixin, generic.UpdateView):
+    """Update cards accessible to their submitter, contacts, or staff.
 
-    Create and update pages render all profile forms so JavaScript can switch
-    resource types immediately. Only the selected profile is validated and
-    persisted. Ownership rows are converted to the nested JSON value expected
-    by :class:`Cards` before the shared form is validated.
+    Update pages render all profile forms so JavaScript can switch resource
+    types immediately. Only the selected profile is validated and persisted.
+    Ownership rows are converted to the nested JSON value expected by
+    :class:`Cards` before the shared form is validated.
+
+    Shared and profile forms are validated together. Changing ``resource_type``
+    replaces the old profile within the same transaction rather than retaining
+    incompatible metadata.
 
     Attributes:
-        object: Existing card during updates, or ``None`` during creation.
+        object: Existing card being updated.
     """
 
     object: Cards | None
+    model = Cards
+    form_class = CardForm
+    template_name = "cards/update.html"
+    context_object_name = "card"
 
     def get_ownership_formset(self) -> BaseFormSet:
         """Build ownership controls from submitted or persisted metadata.
 
         Returns:
             A POST-bound formset during submission. On GET, update views receive
-            rows converted from stored ownership JSON, while create views start
-            with one team owner so the form works without JavaScript.
+            rows converted from stored ownership JSON.
         """
         if self.request.method == "POST":
             return OwnershipFormSet(self.request.POST, prefix="owners")
@@ -132,15 +146,6 @@ class CardRegistrationMixin:
         form_kwargs["data"] = data
         return self.get_form_class()(**form_kwargs)
 
-    def get_registration_owner(self) -> Any | None:
-        """Return the authenticated owner for creation but not updates.
-
-        Returns:
-            The requesting user when creating a card. ``None`` during updates
-            preserves the card's existing authorization owner.
-        """
-        return self.request.user if self.object is None else None
-
     def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         """Validate the coordinated forms and atomically persist the resource.
 
@@ -153,7 +158,7 @@ class CardRegistrationMixin:
             A detail-page redirect on success, or the current registration page
             with shared, ownership, and selected-profile errors on failure.
         """
-        self.object = self.get_object() if isinstance(self, generic.UpdateView) else None
+        self.object = self.get_object()
         ownership_formset = self.get_ownership_formset()
         ownership_valid = ownership_formset.is_valid()
         form = self.get_registration_form(ownership_formset)
@@ -182,7 +187,6 @@ class CardRegistrationMixin:
             self.object = save_card_with_profile(
                 form,
                 profile_form,
-                owner=self.get_registration_owner(),
                 profile_data=profile_data,
                 related_data=related_data,
             )
@@ -196,13 +200,18 @@ class CardRegistrationMixin:
             )
         )
 
+    def get_queryset(self) -> QuerySet:
+        """Limit updates to cards the current user is authorized to modify.
 
-class CardCreateView(CardRegistrationMixin, LoginRequiredMixin, generic.CreateView):
-    """Create a card, its ownership metadata, and one matching profile."""
+        Staff and superusers receive the full queryset. Other users receive
+        cards they submitted or cards listing their email in any ownership
+        contact. Contact matching is performed in Python because ownership is
+        currently stored as nested JSON.
 
-    model = Cards
-    form_class = CardForm
-    template_name = "cards/create.html"
+        Returns:
+            Cards available to the authenticated user for update.
+        """
+        return manageable_cards(Cards.objects.all(), self.request.user)
 
 
 class CardDetailView(LoginRequiredMixin, generic.DetailView):
@@ -244,36 +253,6 @@ class CardDetailView(LoginRequiredMixin, generic.DetailView):
         CardMetrics.objects.filter(pk=metric.pk).update(clicks=F("clicks") + 1)
 
         return response
-
-
-class CardUpdateView(CardRegistrationMixin, LoginRequiredMixin, generic.UpdateView):
-    """Update cards accessible to their submitter, contacts, or staff.
-
-    Shared and profile forms are validated together. Changing ``resource_type``
-    replaces the old profile within the same transaction rather than retaining
-    incompatible metadata.
-    """
-
-    model = Cards
-    form_class = CardForm
-    template_name = "cards/update.html"
-    context_object_name = "card"
-
-    def get_queryset(self) -> QuerySet:
-        """Limit updates to cards the current user is authorized to modify.
-
-        Staff and superusers receive the full queryset. Other users receive
-        cards they submitted or cards listing their email in any ownership
-        contact. Contact matching is performed in Python because ownership is
-        currently stored as nested JSON.
-
-        Returns:
-            Cards available to the authenticated user for update.
-        """
-        user = self.request.user
-        queryset = Cards.objects.all()
-
-        return manageable_cards(queryset, user)
 
 
 class CardDeleteView(LoginRequiredMixin, generic.DeleteView):

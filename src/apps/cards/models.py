@@ -266,6 +266,74 @@ class Cards(models.Model):
         return reverse("cards:card_detail", kwargs={"pk": self.pk})
 
 
+class RegistrationDraft(models.Model):
+    """Store one user's validated wizard sections until final confirmation.
+
+    The JSON fields keep independently validated sections so users can navigate
+    without creating catalog records. The optional logo is stored as a file
+    rather than embedded in JSON. A one-to-one owner relation ensures each user
+    has at most one active registration draft.
+
+    Attributes:
+        owner: Authenticated user who may read and modify this draft.
+        resource_type: Selected card type controlling profile forms and review.
+        basic_data: Validated shared identity and description values.
+        profile_data: Validated values for the selected type-specific profile.
+        ownership_data: Validated organizational ownership contact objects.
+        version_data: Validated lifecycle, version, and documentation values.
+        discovery_data: Validated primary domain and tag values.
+        related_data: Resource-specific related values, such as MCP tools.
+        completed_steps: Slugs for wizard sections that validated successfully.
+        logo: Optional draft upload kept separately from JSON section values.
+        expires_at: Time after which the draft is considered abandoned.
+        created_at: Time when the draft was first created.
+        updated_at: Time when the draft row was most recently saved.
+        revision: Monotonic version incremented after each successful section
+            save. Forms submit it with the draft primary key so stale tabs can
+            be rejected before they overwrite, cancel, or publish newer state.
+    """
+
+    owner = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="card_registration_draft",
+    )
+    resource_type = models.CharField(max_length=20, choices=Cards.ResourceType.choices, blank=True)
+    basic_data = models.JSONField(default=dict, blank=True)
+    profile_data = models.JSONField(default=dict, blank=True)
+    ownership_data = models.JSONField(default=list, blank=True)
+    version_data = models.JSONField(default=dict, blank=True)
+    discovery_data = models.JSONField(default=dict, blank=True)
+    related_data = models.JSONField(default=dict, blank=True)
+    completed_steps = models.JSONField(default=list, blank=True)
+    logo = models.ImageField(
+        upload_to="cards/drafts/logos/",
+        blank=True,
+        validators=[
+            FileExtensionValidator(allowed_extensions=["png", "jpg", "jpeg", "webp"]),
+            validate_logo_size,
+        ],
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    revision = models.PositiveBigIntegerField(default=0)
+    expires_at = models.DateTimeField()
+
+    def __str__(self) -> str:
+        """Identify the draft by its owning user."""
+        return f"Registration draft for {self.owner}"
+
+    @property
+    def has_logo_file(self) -> bool:
+        """Return whether the draft references a logo that still exists.
+
+        FileField truthiness checks only whether a storage name is present. A
+        missing underlying object would otherwise render a broken image on the
+        Review page.
+        """
+        return bool(self.logo and self.logo.name and self.logo.storage.exists(self.logo.name))
+
+
 class TypeProfile(models.Model):
     """Provide consistency validation shared by all profile models.
 

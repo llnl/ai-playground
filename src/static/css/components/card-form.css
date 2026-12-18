@@ -226,6 +226,71 @@
   order: -1;
 }
 
+.wizard-progress {
+  margin-bottom: 1rem;
+}
+
+.wizard-progress ol {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: .35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wizard-step {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  width: 100%;
+  min-height: 3.25rem;
+  padding: .45rem;
+  border: 1px solid #cbd8df;
+  border-radius: .35rem;
+  color: var(--teal-dark);
+  background: #fff;
+  font-size: .7rem;
+  font-weight: 800;
+  text-align: left;
+}
+
+.wizard-step--current {
+  border-color: var(--teal);
+  color: #fff;
+  background: var(--teal-dark);
+}
+
+.wizard-step--disabled {
+  color: #738593;
+  background: #eef2f4;
+}
+
+.wizard-step__number {
+  flex: 0 0 auto;
+  font-size: .85rem;
+}
+
+.wizard-review dl {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) 2fr;
+  gap: .35rem 1rem;
+}
+
+.wizard-review dt {
+  font-weight: 800;
+}
+
+.wizard-review dd {
+  margin: 0;
+}
+
+.wizard-cancel {
+  max-width: 880px;
+  margin: 0 auto;
+  text-align: left;
+}
+
 .repeatable-list {
   display: grid;
   gap: .8rem;
@@ -327,6 +392,10 @@
 }
 
 @media (max-width: 680px) {
+  .wizard-progress ol {
+    grid-template-columns: 1fr 1fr;
+  }
+
   .form-section {
     margin: 0 1rem;
     padding: 1.35rem 0;
