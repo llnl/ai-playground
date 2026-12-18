@@ -439,7 +439,11 @@ class RegistrationWizardTests(TestCase):
             "Previously saved details remain unless you choose a",
         )
         self.assertContains(response, "Do you want to go back?")
-        self.assertContains(response, ">Go back</button>")
+        self.assertInHTML(
+            '<button class="button-link button-link--secondary" type="button" '
+            "data-confirm-discard-navigation>Go back</button>",
+            response.content.decode(),
+        )
         self.assertNotContains(response, 'name="target_step" value="basic"')
 
     def test_invalid_step_marks_rendered_values_as_unsaved(self) -> None:
