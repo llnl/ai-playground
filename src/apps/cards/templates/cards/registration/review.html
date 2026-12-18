@@ -28,7 +28,8 @@
                         v{{ draft.version_data.version }}{% endif %}
                     </p>
                 </div>
-                {% if draft.logo %}<img class="wizard-review__logo" src="{{ draft.logo.url }}" alt="">{% endif %}
+                {% if draft.has_logo_file %}<img class="wizard-review__logo" src="{{ draft.logo.url }}"
+                    alt="">{% endif %}
             </header>
 
             <section class="wizard-review__section">

@@ -24,6 +24,61 @@
   resourceType?.addEventListener("change", showSelectedProfile);
   showSelectedProfile();
 
+  // Earlier-step links intentionally bypass validation and saving. Confirm the
+  // destination in a consistent, accessible dialog instead of browser chrome.
+  const registrationForm = document.querySelector("[data-registration-step-form]");
+  if (registrationForm) {
+    const navigationModal = document.querySelector("#discard-navigation-modal");
+    let pendingNavigation = null;
+
+    document.querySelectorAll("[data-discard-unsaved]").forEach((link) => {
+      link.addEventListener("click", (event) => {
+        if (!navigationModal?.showModal) return;
+        event.preventDefault();
+        pendingNavigation = link.href;
+        navigationModal.showModal();
+        navigationModal.querySelector("[data-cancel-discard-navigation]")?.focus();
+      });
+    });
+
+    navigationModal?.querySelector("[data-confirm-discard-navigation]")?.addEventListener("click", () => {
+      if (pendingNavigation) window.location.assign(pendingNavigation);
+    });
+    navigationModal?.querySelector("[data-cancel-discard-navigation]")?.addEventListener("click", () => {
+      pendingNavigation = null;
+      navigationModal.close();
+    });
+    navigationModal?.addEventListener("close", () => {
+      pendingNavigation = null;
+    });
+  }
+
+  const removeLogoModal = document.querySelector("#remove-logo-modal");
+  const removeLogoField = document.querySelector('input[name="clear_logo"]');
+  const removeLogoButton = document.querySelector("[data-remove-logo]");
+  const logoUpload = document.querySelector('input[name="logo"]');
+  const savedLogo = document.querySelector(".wizard-logo__saved");
+  const setLogoRemoval = (willRemove) => {
+    if (removeLogoField) removeLogoField.checked = willRemove;
+    if (savedLogo) savedLogo.hidden = willRemove;
+  };
+  document.querySelector("[data-remove-logo]")?.addEventListener("click", () => {
+    removeLogoModal?.showModal();
+    removeLogoModal?.querySelector("[data-cancel-remove-logo]")?.focus();
+  });
+  removeLogoModal?.querySelector("[data-confirm-remove-logo]")?.addEventListener("click", () => {
+    setLogoRemoval(true);
+    removeLogoModal.close();
+  });
+  removeLogoModal?.querySelector("[data-cancel-remove-logo]")?.addEventListener("click", () => {
+    removeLogoModal.close();
+  });
+  logoUpload?.addEventListener("change", () => {
+    const hasReplacement = Boolean(logoUpload.files?.length);
+    if (removeLogoField) removeLogoField.checked = false;
+    if (savedLogo) savedLogo.hidden = hasReplacement;
+  });
+
   // Owner rows use a Django formset. TOTAL_FORMS and each row's numeric prefix
   // must stay in sync for Django to reconstruct all submitted owner forms.
   const ownerList = document.querySelector("#owner-list");

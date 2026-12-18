@@ -1,13 +1,17 @@
 """Tests for draft-backed card registration."""
 
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from tempfile import TemporaryDirectory
 from threading import Barrier, Event
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import close_old_connections
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
+from PIL import Image
 
 from . import registration_wizard
 from .models import Cards, RegistrationDraft
@@ -37,6 +41,13 @@ class RegistrationWizardTests(TestCase):
             reverse("cards:registration_step", kwargs={"step": step}),
             {**data, **self.draft_identity()},
         )
+
+    @staticmethod
+    def png_upload(name: str = "logo.png") -> SimpleUploadedFile:
+        """Return a valid in-memory PNG for wizard upload tests."""
+        content = BytesIO()
+        Image.new("RGB", (1, 1), color="blue").save(content, format="PNG")
+        return SimpleUploadedFile(name, content.getvalue(), content_type="image/png")
 
     def test_basic_step_requires_explicit_resource_type(self) -> None:
         """Do not default the first step to a resource type."""
@@ -102,6 +113,202 @@ class RegistrationWizardTests(TestCase):
         self.assertEqual(draft.basic_data["name"], "Draft Agent")
         self.assertIn("basic", draft.completed_steps)
         self.assertFalse(Cards.objects.exists())
+
+    def test_basic_step_restores_saved_resource_type(self) -> None:
+        """Select the persisted type when a user returns to Basic."""
+        RegistrationDraft.objects.create(
+            owner=self.user,
+            expires_at="2099-01-01T00:00:00Z",
+            resource_type=Cards.ResourceType.SKILL,
+            basic_data={
+                "name": "Saved Skill",
+                "short_description": "A saved draft skill.",
+                "long_description": "A saved draft skill whose type should remain visibly selected.",
+            },
+            completed_steps=["basic"],
+        )
+
+        response = self.client.get(reverse("cards:registration_step", kwargs={"step": "basic"}))
+
+        self.assertContains(response, 'value="skill" id="id_resource_type_2" required checked')
+        self.assertNotContains(response, 'value="agent" checked')
+        self.assertNotContains(response, 'value="mcp_server" checked')
+
+    def test_type_change_clears_incompatible_details_without_confirmation(self) -> None:
+        """Accept reselection and require the new type's Details step again."""
+        draft = RegistrationDraft.objects.create(
+            owner=self.user,
+            expires_at="2099-01-01T00:00:00Z",
+            resource_type=Cards.ResourceType.MCP_SERVER,
+            basic_data={
+                "name": "Typed Resource",
+                "short_description": "Has saved MCP details.",
+                "long_description": "A complete description for a destructive type-change test.",
+            },
+            profile_data={"endpoint_url": "https://example.org/mcp"},
+            related_data={"tools": [{"name": "run", "description": "Run work"}]},
+            completed_steps=["basic", "details"],
+        )
+        payload = {
+            "draft_id": str(draft.pk),
+            "draft_revision": str(draft.revision),
+            "name": "Typed Resource",
+            "short_description": "Has saved MCP details.",
+            "long_description": "A complete description for a destructive type-change test.",
+            "resource_type": Cards.ResourceType.AGENT,
+        }
+
+        response = self.client.post(
+            reverse("cards:registration_step", kwargs={"step": "basic"}),
+            payload,
+        )
+
+        self.assertRedirects(response, reverse("cards:registration_step", kwargs={"step": "details"}))
+        draft.refresh_from_db()
+        self.assertEqual(draft.resource_type, Cards.ResourceType.AGENT)
+        self.assertEqual(draft.profile_data, {})
+        self.assertEqual(draft.related_data, {})
+        self.assertNotIn("details", draft.completed_steps)
+        self.assertEqual(draft.revision, 1)
+
+    def test_saved_logo_survives_basic_round_trip_and_missing_file_is_not_rendered(self) -> None:
+        """Keep an existing upload and suppress a broken Review image if storage loses it."""
+        with TemporaryDirectory() as media_root, self.settings(MEDIA_ROOT=media_root):
+            first = self.post_step(
+                "basic",
+                {
+                    "name": "Logo Agent",
+                    "short_description": "Has a saved logo.",
+                    "long_description": "A complete description for the saved-logo round-trip test.",
+                    "resource_type": Cards.ResourceType.AGENT,
+                    "logo": self.png_upload(),
+                },
+            )
+            self.assertEqual(first.status_code, 302)
+            draft = RegistrationDraft.objects.get(owner=self.user)
+            logo_name = draft.logo.name
+            self.assertTrue(draft.has_logo_file)
+
+            response = self.client.get(reverse("cards:registration_step", kwargs={"step": "basic"}))
+            self.assertContains(response, "Current logo")
+            self.assertContains(response, draft.logo.url)
+            self.assertContains(response, 'name="clear_logo"')
+            self.assertContains(response, 'class="outline-button outline-button--danger" data-remove-logo')
+            self.assertContains(response, 'id="remove-logo-modal"')
+            self.assertContains(response, "Are you sure you want to remove the saved logo?")
+            second = self.post_step(
+                "basic",
+                {
+                    "name": "Logo Agent",
+                    "short_description": "Has a saved logo.",
+                    "long_description": "A complete description for the saved-logo round-trip test.",
+                    "resource_type": Cards.ResourceType.AGENT,
+                },
+            )
+            self.assertEqual(second.status_code, 302)
+            draft.refresh_from_db()
+            self.assertEqual(draft.logo.name, logo_name)
+            self.assertTrue(draft.has_logo_file)
+
+            draft.completed_steps = ["basic", "details", "ownership", "version"]
+            draft.profile_data = {"primary_purpose": "Test logo persistence"}
+            draft.ownership_data = [
+                {
+                    "owner_name": "Wizard Team",
+                    "owner_type": "team",
+                    "contact_emails": ["wizard@example.org"],
+                    "institutions": [],
+                }
+            ]
+            draft.version_data = {"status": Cards.Status.ACTIVE}
+            draft.discovery_data = {"domain": "Testing", "tags": []}
+            draft.save()
+            review = self.client.get(reverse("cards:registration_review"))
+            self.assertContains(review, draft.logo.url)
+
+            draft.logo.storage.delete(logo_name)
+            review = self.client.get(reverse("cards:registration_review"))
+            self.assertNotContains(review, draft.logo.url)
+
+            created = self.client.post(
+                reverse("cards:registration_review"),
+                {
+                    "confirm": "create",
+                    "draft_id": draft.pk,
+                    "draft_revision": draft.revision,
+                },
+            )
+            card = Cards.objects.get(name="Logo Agent")
+            self.assertRedirects(created, card.get_absolute_url())
+            self.assertFalse(card.logo)
+
+    def test_replacing_missing_logo_with_same_filename_keeps_replacement(self) -> None:
+        """Do not let old-key cleanup delete a replacement that reuses its key."""
+        with TemporaryDirectory() as media_root, self.settings(MEDIA_ROOT=media_root):
+            self.post_step(
+                "basic",
+                {
+                    "name": "Replacement Agent",
+                    "short_description": "Replaces a missing logo.",
+                    "long_description": "A complete description for the same-name replacement test.",
+                    "resource_type": Cards.ResourceType.AGENT,
+                    "logo": self.png_upload("same.png"),
+                },
+            )
+            draft = RegistrationDraft.objects.get(owner=self.user)
+            original_name = draft.logo.name
+            draft.logo.storage.delete(original_name)
+
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.post_step(
+                    "basic",
+                    {
+                        "name": "Replacement Agent",
+                        "short_description": "Replaces a missing logo.",
+                        "long_description": "A complete description for the same-name replacement test.",
+                        "resource_type": Cards.ResourceType.AGENT,
+                        "logo": self.png_upload("same.png"),
+                    },
+                )
+
+            self.assertEqual(response.status_code, 302)
+            draft.refresh_from_db()
+            self.assertEqual(draft.logo.name, original_name)
+            self.assertTrue(draft.has_logo_file)
+
+    def test_basic_can_clear_saved_logo(self) -> None:
+        """Remove a saved draft logo and its storage object explicitly."""
+        with TemporaryDirectory() as media_root, self.settings(MEDIA_ROOT=media_root):
+            self.post_step(
+                "basic",
+                {
+                    "name": "Clear Logo Agent",
+                    "short_description": "Has a removable logo.",
+                    "long_description": "A complete description for the clear-logo behavior test.",
+                    "resource_type": Cards.ResourceType.AGENT,
+                    "logo": self.png_upload("clear.png"),
+                },
+            )
+            draft = RegistrationDraft.objects.get(owner=self.user)
+            logo_name = draft.logo.name
+            storage = draft.logo.storage
+
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.post_step(
+                    "basic",
+                    {
+                        "name": "Clear Logo Agent",
+                        "short_description": "Has a removable logo.",
+                        "long_description": "A complete description for the clear-logo behavior test.",
+                        "resource_type": Cards.ResourceType.AGENT,
+                        "clear_logo": "on",
+                    },
+                )
+
+            self.assertEqual(response.status_code, 302)
+            draft.refresh_from_db()
+            self.assertFalse(draft.logo)
+            self.assertFalse(storage.exists(logo_name))
 
     def test_skill_details_groups_shorter_list_fields_in_two_columns(self) -> None:
         """Use a compact grid for compatible skill metadata."""
@@ -220,10 +427,46 @@ class RegistrationWizardTests(TestCase):
         self.assertContains(response, f'href="{basic_url}"')
         self.assertContains(response, 'aria-label="Go back to Basic Information"')
         self.assertInHTML(
-            f'<a class="button-link button-link--secondary" href="{basic_url}">← Back</a>',
+            f'<a class="button-link button-link--secondary" data-discard-unsaved href="{basic_url}">← Back</a>',
             response.content.decode(),
         )
+        self.assertContains(response, 'id="discard-navigation-modal"')
+        self.assertContains(response, "data-confirm-discard-navigation")
+        self.assertContains(response, "data-cancel-discard-navigation")
+        self.assertContains(
+            response,
+            "Changes made since opening this page will not be saved. "
+            "Previously saved details remain unless you choose a",
+        )
+        self.assertContains(response, "Do you want to go back?")
+        self.assertContains(response, ">Go back</button>")
         self.assertNotContains(response, 'name="target_step" value="basic"')
+
+    def test_invalid_step_marks_rendered_values_as_unsaved(self) -> None:
+        """Warn on Back after validation redisplays values not stored in the draft."""
+        draft = RegistrationDraft.objects.create(
+            owner=self.user,
+            expires_at="2099-01-01T00:00:00Z",
+            resource_type=Cards.ResourceType.AGENT,
+            completed_steps=["basic"],
+        )
+
+        response = self.client.post(
+            reverse("cards:registration_step", kwargs={"step": "details"}),
+            {
+                "draft_id": draft.pk,
+                "draft_revision": draft.revision,
+                "agent-primary_purpose": "",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-has-unsaved-submission="true"')
+        self.assertContains(
+            response,
+            "Changes made since opening this page will not be saved. "
+            "Previously saved details remain unless you choose a",
+        )
 
     def test_agent_details_marks_primary_purpose_required(self) -> None:
         """Render the required marker through the shared field template."""

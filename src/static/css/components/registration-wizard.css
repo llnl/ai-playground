@@ -594,6 +594,47 @@ a.wizard-step:focus-visible {
   font-size: .8rem;
 }
 
+.wizard-logo__saved {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  padding: 1rem;
+  border: 1px solid #d9e3eb;
+  border-radius: .65rem;
+  background: #f7fafc;
+}
+
+.wizard-logo__saved[hidden] {
+  display: none;
+}
+
+.wizard-logo__saved img {
+  width: 4.5rem;
+  height: 4.5rem;
+  border: 1px solid #d9e3eb;
+  border-radius: .5rem;
+  background: #fff;
+  object-fit: contain;
+}
+
+.wizard-logo__saved .form-field,
+.wizard-logo__saved .helptext {
+  margin: .35rem 0 0;
+}
+
+.wizard-navigation-modal h2 {
+  margin: 0 0 .75rem;
+  text-align: center;
+  font-size: 1.25rem;
+}
+
+.wizard-navigation-modal .form-actions {
+  display: flex;
+  gap: .75rem;
+  margin-top: 1.5rem;
+}
+
 .wizard-card__actions {
   display: flex;
   align-items: center;

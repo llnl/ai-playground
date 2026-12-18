@@ -150,14 +150,20 @@ OwnershipFormSet = formset_factory(OwnershipForm, extra=0, can_delete=True, min_
 class RegistrationBasicForm(forms.ModelForm):
     """Collect identity fields for the first registration wizard step."""
 
+    clear_logo = forms.BooleanField(
+        required=False,
+        label="Remove the saved logo",
+    )
+
     class Meta:
         """Limit the form to basic metadata."""
 
         model = Cards
         fields = ["name", "short_description", "long_description", "resource_type", "logo"]
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Require an explicit resource type and add registration labels."""
+    def __init__(self, *args: Any, has_saved_logo: bool = False, **kwargs: Any) -> None:
+        """Require a type and expose logo removal only for a saved file."""
+        self.has_saved_logo = has_saved_logo
         super().__init__(*args, **kwargs)
         field_content = {
             "name": ("Resource name", "Example: Experiment Analysis Assistant"),
@@ -177,6 +183,15 @@ class RegistrationBasicForm(forms.ModelForm):
         self.fields["resource_type"].initial = None
         self.fields["resource_type"].widget = forms.RadioSelect(choices=resource_type_choices)
         self.fields["logo"].help_text = "Optional. PNG, JPG, JPEG, or WebP; maximum size 5 MB."
+
+    def clean(self) -> dict[str, Any]:
+        """Reject contradictory logo replacement and removal requests."""
+        cleaned_data = super().clean()
+        if cleaned_data.get("clear_logo") and cleaned_data.get("logo"):
+            raise ValidationError("Choose a new logo or remove the saved logo, not both.")
+        if cleaned_data.get("clear_logo") and not self.has_saved_logo:
+            self.add_error("clear_logo", "There is no saved logo to remove.")
+        return cleaned_data
 
 
 class RegistrationVersionDocumentationForm(forms.ModelForm):

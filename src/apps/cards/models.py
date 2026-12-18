@@ -323,6 +323,16 @@ class RegistrationDraft(models.Model):
         """Identify the draft by its owning user."""
         return f"Registration draft for {self.owner}"
 
+    @property
+    def has_logo_file(self) -> bool:
+        """Return whether the draft references a logo that still exists.
+
+        FileField truthiness checks only whether a storage name is present. A
+        missing underlying object would otherwise render a broken image on the
+        Review page.
+        """
+        return bool(self.logo and self.logo.name and self.logo.storage.exists(self.logo.name))
+
 
 class TypeProfile(models.Model):
     """Provide consistency validation shared by all profile models.

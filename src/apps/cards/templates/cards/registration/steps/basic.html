@@ -24,5 +24,27 @@
     <div class="wizard-basic-fields__wide">
         {% include "cards/partials/form_field.html" with field=form.long_description %}</div>
     <div class="wizard-logo wizard-basic-fields__wide">
-        {% include "cards/partials/form_field.html" with field=form.logo %}</div>
+        {% if draft.has_logo_file %}
+        <div class="wizard-logo__saved">
+            <img src="{{ draft.logo.url }}" alt="Current saved logo">
+            <div>
+                <strong>Current logo</strong>
+                <p class="helptext">Choose another file to replace it.</p>
+                <span class="owner-delete-field">{{ form.clear_logo }}</span>
+                <button type="button" class="outline-button outline-button--danger" data-remove-logo>Remove
+                    logo</button>
+            </div>
+        </div>
+        {% endif %}
+        {% include "cards/partials/form_field.html" with field=form.logo %}
+    </div>
 </div>
+{% if draft.has_logo_file %}
+<dialog id="remove-logo-modal" class="delete-modal owner-remove-modal" aria-labelledby="remove-logo-title">
+    <p id="remove-logo-title">Are you sure you want to remove the saved logo?</p>
+    <div class="form-actions">
+        <button class="button-link button-link--secondary" type="button" data-cancel-remove-logo>Cancel</button>
+        <button class="button-link button-link--danger" type="button" data-confirm-remove-logo>Yes, remove</button>
+    </div>
+</dialog>
+{% endif %}

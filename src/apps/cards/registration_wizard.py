@@ -328,7 +328,7 @@ def create_card_from_draft(draft: RegistrationDraft) -> Cards:
         **draft.discovery_data,
         "resource_type": resource_type,
         "ownership_contacts": draft.ownership_data,
-        "logo": draft.logo if draft.logo else "",
+        "logo": draft.logo if draft.has_logo_file else "",
     }
     profile_data = dict(profile_form.cleaned_data)
     profile_data.update(draft.related_data)

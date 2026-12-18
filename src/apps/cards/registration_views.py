@@ -148,6 +148,7 @@ class RegistrationWizardView(LoginRequiredMixin, TemplateView):
             step_label=labels[self.step],
             navigation=step_navigation(self.draft, self.step),
             step_template=self.handler.template_name,
+            has_unsaved_submission=controls.form.is_bound,
         )
         if self.step == "details":
             context["details_template"] = get_registration_resource(self.draft.resource_type).details_template

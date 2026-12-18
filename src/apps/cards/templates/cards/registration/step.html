@@ -10,7 +10,8 @@
 type.{% else %}Complete this section, then continue to review your resource.{% endif %}{% endblock %}
 
 {% block content %}
-<form class="form-card" method="post" enctype="multipart/form-data" novalidate>
+<form class="form-card" method="post" enctype="multipart/form-data" novalidate data-registration-step-form
+    data-has-unsaved-submission="{% if has_unsaved_submission %}true{% else %}false{% endif %}">
     {% csrf_token %}
     <input type="hidden" name="draft_id" value="{{ draft.pk }}">
     <input type="hidden" name="draft_revision" value="{{ draft.revision }}">
@@ -25,7 +26,7 @@ type.{% else %}Complete this section, then continue to review your resource.{% e
             <button class="wizard-cancel-button" type="submit" name="discard" value="1"
                 form="discard-registration-draft">Cancel</button>
             {% elif step != "basic" %}
-            <a class="button-link button-link--secondary"
+            <a class="button-link button-link--secondary" data-discard-unsaved
                 href="{% if step == 'details' %}{% url 'cards:registration_step' step='basic' %}{% elif step == 'ownership' %}{% url 'cards:registration_step' step='details' %}{% else %}{% url 'cards:registration_step' step='ownership' %}{% endif %}">←
                 Back</a>
             {% endif %}
@@ -33,6 +34,19 @@ type.{% else %}Complete this section, then continue to review your resource.{% e
         </div>
     </div>
 </form>
+<dialog id="discard-navigation-modal" class="delete-modal wizard-navigation-modal"
+    aria-labelledby="discard-navigation-title">
+    <h2 id="discard-navigation-title">Leave this step?</h2>
+    <p>Changes made since opening this page will not be saved. Previously saved details remain unless you choose a
+        different resource type on Basic.</p>
+    <p>Do you want to go back?</p>
+    <div class="form-actions">
+        <button class="button-link" type="button" data-cancel-discard-navigation>Stay on this
+            page</button>
+        <button class="button-link button-link--secondary" type="button" data-confirm-discard-navigation>Go
+            back</button>
+    </div>
+</dialog>
 {% if step == "ownership" %}
 <template id="empty-owner-form">
     <fieldset class="owner-card" data-owner-form>

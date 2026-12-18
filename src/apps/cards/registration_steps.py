@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from django.db import transaction
 from django.forms.formsets import BaseFormSet
 from django.http import HttpRequest
 
@@ -52,11 +53,13 @@ class BasicStepHandler:
 
     def build_controls(self, *, request: HttpRequest, draft: RegistrationDraft, bound: bool) -> StepControls:
         """Build Basic Information from POST or stored JSON values."""
+        initial = {**draft.basic_data, "resource_type": draft.resource_type or None}
         return StepControls(
             RegistrationBasicForm(
                 data=request.POST if bound else None,
                 files=request.FILES if bound else None,
-                initial=draft.basic_data,
+                initial=initial,
+                has_saved_logo=draft.has_logo_file,
             )
         )
 
@@ -65,15 +68,46 @@ class BasicStepHandler:
         old_type = draft.resource_type
         new_type = controls.form.cleaned_data["resource_type"]
         draft.basic_data = {
-            key: value for key, value in controls.form.cleaned_data.items() if key not in {"resource_type", "logo"}
+            key: value
+            for key, value in controls.form.cleaned_data.items()
+            if key not in {"resource_type", "logo", "clear_logo"}
         }
-        if controls.form.cleaned_data.get("logo"):
-            draft.logo = controls.form.cleaned_data["logo"]
+        self._apply_logo_changes(draft, controls.form.cleaned_data)
         if old_type and old_type != new_type:
             draft.profile_data = {}
             draft.related_data = {}
             draft.completed_steps = [slug for slug in draft.completed_steps if slug != "details"]
         draft.resource_type = new_type
+
+    @staticmethod
+    def _apply_logo_changes(draft: RegistrationDraft, cleaned_data: dict[str, Any]) -> None:
+        """Keep, replace, or clear a draft logo and clean up superseded storage.
+
+        A missing stored object is normalized to an empty field reference. When
+        replacement or removal supersedes an existing object, deletion is
+        deferred until the surrounding draft transaction commits. The callback
+        preserves a replacement that reuses the same storage key.
+
+        Args:
+            draft: Locked registration draft being updated in memory.
+            cleaned_data: Validated Basic form values containing ``logo`` and
+                ``clear_logo`` controls.
+        """
+        old_logo_name = draft.logo.name if draft.logo else ""
+        old_logo_storage = draft.logo.storage
+        new_logo = cleaned_data.get("logo")
+        clear_logo = cleaned_data.get("clear_logo")
+        if old_logo_name and not draft.has_logo_file:
+            draft.logo = ""
+        if new_logo:
+            draft.logo = new_logo
+        elif clear_logo:
+            draft.logo = ""
+        if old_logo_name and (new_logo or clear_logo):
+            transaction.on_commit(
+                lambda: old_logo_storage.delete(old_logo_name) if old_logo_name != draft.logo.name else None,
+                robust=True,
+            )
 
 
 class DetailsStepHandler:

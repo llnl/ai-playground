@@ -9,10 +9,10 @@
             </span>
             {% elif item.past %}
             {% if item.slug == "review" %}
-            <a class="wizard-step" href="{% url 'cards:registration_review' %}"
+            <a class="wizard-step" href="{% url 'cards:registration_review' %}" data-discard-unsaved
                 aria-label="Go back to {{ item.label }}">
                 {% else %}
-                <a class="wizard-step" href="{% url 'cards:registration_step' step=item.slug %}"
+                <a class="wizard-step" href="{% url 'cards:registration_step' step=item.slug %}" data-discard-unsaved
                     aria-label="Go back to {{ item.label }}">
                     {% endif %}
                     <span class="wizard-step__number">{{ forloop.counter }}</span><span
